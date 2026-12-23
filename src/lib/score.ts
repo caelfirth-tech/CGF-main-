@@ -10,9 +10,20 @@ export function clientHealthScore(input: {
   waiting: boolean;
   responsiveness: string | null;
   adPerformance: string | null;
+  spend7: number;
+  hasAccount: boolean;
 }): { score: number; tone: Health; drivers: HealthDriver[] } {
   const drivers: HealthDriver[] = [];
   let score = 100;
+  const quiet = (input.lifecycle === "active" || input.lifecycle === "onboarding") && input.spend7 <= 0;
+  if (quiet) {
+    drivers.push({
+      label: input.hasAccount ? "No spend in the last 7 days" : "No ad account matched",
+      tone: "bad",
+    });
+    // CSMOS treats a live client with no recent spend as a delivery failure, not a clean score.
+    score -= 40;
+  }
   if (input.lifecycle === "churned") {
     drivers.push({ label: "Churned", tone: "bad" });
     score -= 50;
@@ -59,9 +70,12 @@ export function clientHealthScore(input: {
     score -= 10;
   }
   score = Math.max(0, Math.min(100, score));
-  const tone: Health = score >= 75 ? "good" : score >= 50 ? "warn" : "bad";
+  if (quiet) score = Math.min(score, 60);
+  let tone: Health = score >= 75 ? "good" : score >= 50 ? "warn" : "bad";
+  if (input.lifecycle === "churned" || (quiet && score < 50)) tone = "bad";
+  else if (quiet) tone = "warn";
   if (drivers.length === 0) drivers.push({ label: "No risk signal loaded", tone: "good" });
-  return { score, tone: input.lifecycle === "churned" ? "bad" : tone, drivers };
+  return { score, tone, drivers };
 }
 
 export function nextAction(input: {

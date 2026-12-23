@@ -1,5 +1,6 @@
 import { sql } from "./db";
 import { addDays, yesterdayInZone } from "./format";
+import { campaignNameIsCgf } from "./cgf";
 import { cplHealth } from "./health";
 import { HIDDEN_META_ACCOUNT_IDS } from "./names";
 import { ensureSeeded } from "./seed";
@@ -321,14 +322,20 @@ export async function getReportsPayload(): Promise<ReportsPayload> {
     const accountIds = clientAccounts.map((account) => account.id);
     const [accountDaysRaw, campaigns] = await Promise.all([
       loadInsights("account", accountIds, start, windowEnd),
-      sql<{ id: string; account_id: string; status: string }>(
-        `select id, account_id, status from campaigns where account_id = any($1::text[])`,
+      sql<{ id: string; account_id: string; status: string; name: string }>(
+        `select id, account_id, status, name from campaigns where account_id = any($1::text[])`,
         [accountIds],
       ),
     ]);
-    const accountDays = sinceLaunch(accountDaysRaw, client.launchDate);
+    const cgfIds = new Set(campaigns.filter((campaign) => campaignNameIsCgf(campaign.name)).map((campaign) => campaign.id));
+    const campaignDaysRaw = await loadInsights("campaign", accountIds, start, windowEnd);
+    const accountDays = cgfIds.size > 0
+      ? campaignDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+      : sinceLaunch(accountDaysRaw, client.launchDate);
     const pausedIds = new Set(campaigns.filter((c) => c.status !== "ACTIVE").map((c) => c.id));
-    const campaignDays = sinceLaunch(await loadInsights("campaign", accountIds, addDays(windowEnd, -29), windowEnd), client.launchDate);
+    const campaignDays = (cgfIds.size > 0
+      ? campaignDaysRaw.filter((row) => row.date >= addDays(windowEnd, -29) && row.campaignId != null && cgfIds.has(row.campaignId))
+      : sinceLaunch(campaignDaysRaw.filter((row) => row.date >= addDays(windowEnd, -29)), client.launchDate));
     const pausedSpend30 = sumRows(
       campaignDays.filter((row) => row.campaignId && pausedIds.has(row.campaignId)),
     ).spend;
@@ -584,6 +591,9 @@ export type ClientReport = {
   }[];
   leadSources: { leads: number; form: number; website: number; messaging: number };
   clients: { slug: string; name: string }[];
+  campaignScope: "cgf" | "launch";
+  otherCampaigns: ClientReport["campaignBreakdown"];
+  otherAds: TieredAd[];
 };
 
 export async function getClientReport(slug: string): Promise<ClientReport | null> {
@@ -623,6 +633,9 @@ export async function getClientReport(slug: string): Promise<ClientReport | null
       campaignHistory: [],
       leadSources: { leads: 0, form: 0, website: 0, messaging: 0 },
       clients: clients.filter((row) => row.lifecycle !== "unmatched").map((row) => ({ slug: row.slug, name: row.name })),
+      campaignScope: "launch",
+      otherCampaigns: [],
+      otherAds: [],
     };
   }
   const windowEnd = accounts.map((account) => yesterdayInZone(account.timezone)).sort().at(-1)!;
@@ -641,9 +654,23 @@ export async function getClientReport(slug: string): Promise<ClientReport | null
       [accountIds],
     ),
   ]);
-  const accountDays = sinceLaunch(accountDaysRaw, client.launchDate);
-  const campaignDays = sinceLaunch(campaignDaysRaw, client.launchDate);
-  const adDays = sinceLaunch(adDaysRaw, client.launchDate);
+  const cgfIds = new Set(campaignRows.filter((campaign) => campaignNameIsCgf(campaign.name)).map((campaign) => campaign.id));
+  const useCgf = cgfIds.size > 0;
+  const accountDays = useCgf
+    ? campaignDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+    : sinceLaunch(accountDaysRaw, client.launchDate);
+  const campaignDays = useCgf
+    ? campaignDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+    : sinceLaunch(campaignDaysRaw, client.launchDate);
+  const adDays = useCgf
+    ? adDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+    : sinceLaunch(adDaysRaw, client.launchDate);
+  const otherCampaignDays = useCgf
+    ? campaignDaysRaw.filter((row) => row.campaignId == null || !cgfIds.has(row.campaignId))
+    : [];
+  const otherAdDays = useCgf
+    ? adDaysRaw.filter((row) => row.campaignId == null || !cgfIds.has(row.campaignId))
+    : [];
   const bounds = windowBounds(windowEnd);
   const windows = (["max", "30d", "14d", "7d", "yesterday"] as const).map((key) =>
     metricsFor(key, bounds[key].label, bounds[key].start, bounds[key].end, accountDays),
@@ -832,6 +859,28 @@ export async function getClientReport(slug: string): Promise<ClientReport | null
       messaging: last30.messagingStarts,
     },
     clients: clients.filter((row) => row.lifecycle !== "unmatched").map((row) => ({ slug: row.slug, name: row.name })),
+    campaignScope: useCgf ? "cgf" : "launch",
+    otherCampaigns: otherCampaignDays.length === 0 ? [] : campaignRows
+      .filter((campaign) => !cgfIds.has(campaign.id))
+      .map((campaign) => {
+        const rows = otherCampaignDays.filter((row) => row.entityId === campaign.id && row.date >= bounds["30d"].start && row.date <= windowEnd);
+        const totals = sumRows(rows);
+        const leads = totals.leadsForm + totals.leadsWebsite;
+        return {
+          id: campaign.id,
+          name: campaign.name,
+          status: campaign.status,
+          spend: totals.spend,
+          leads,
+          cpl: leads > 0 ? totals.spend / leads : null,
+          share: 0,
+          topAdShare: 0,
+          concentration: "Spread" as const,
+        };
+      })
+      .filter((campaign) => campaign.spend > 0)
+      .sort((a, b) => b.spend - a.spend),
+    otherAds: otherAdDays.length === 0 ? [] : tierAds(otherAdDays, bounds["30d"].start, windowEnd, adName, campaignName),
   };
 }
 

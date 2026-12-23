@@ -12,8 +12,8 @@ export function startSyncScheduler(): void {
     const slot = slotDueNow();
     if (!slot) return;
     const stamp = `${new Date().toISOString().slice(0, 10)}:${slot}`;
-    const { sql } = await import(/* webpackIgnore: true */ "./db");
-    const { runRefresh } = await import(/* webpackIgnore: true */ "./refresh");
+    const { sql } = await import("./db");
+    const { runRefresh } = await import("./refresh");
     const previous = await sql<{ value: string }>("select value from app_meta where key = $1", [SLOT_KEY]);
     if (previous[0]?.value === stamp) return;
     const result = await runRefresh();

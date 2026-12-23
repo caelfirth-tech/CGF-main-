@@ -23,6 +23,14 @@ export type BoardClient = {
   nextAction: string;
   billingStatus: string | null;
   waiting: boolean;
+  spend7: number;
+  leads7: number;
+  cpl: number | null;
+  target: number | null;
+  currency: string;
+  cplHealth: Health;
+  owedAmount: number | null;
+  retainer: number | null;
 };
 
 function daysUntil(iso: string | null): number | null {
@@ -54,6 +62,8 @@ export async function getClientBoard() {
       waiting: waitingOnUs,
       responsiveness: client.responsiveness,
       adPerformance: client.adPerformance,
+      spend7: card?.windows["7d"].spend ?? 0,
+      hasAccount: Boolean(card),
     });
     const renewalDays = daysUntil(client.renewalDate);
     return {
@@ -81,6 +91,14 @@ export async function getClientBoard() {
       }),
       billingStatus: client.billingStatus,
       waiting: waitingOnUs,
+      spend7: card?.windows["7d"].spend ?? 0,
+      leads7: card?.windows["7d"].leads ?? 0,
+      cpl: card?.windows["7d"].cpl ?? null,
+      target: card?.client.cplTargetHigh ?? null,
+      currency: card?.currency ?? "CAD",
+      cplHealth: card?.health ?? "idle",
+      owedAmount: client.owed,
+      retainer: client.retainer,
     };
   });
 
@@ -118,6 +136,21 @@ export async function getLeadBoard() {
   const highlevelHealth = await sql<{ status: string; message: string | null }>(
     "select status, message from source_health where source = 'highlevel'",
   );
+  const leadNote = await sql<{ value: string }>("select value from app_meta where key = 'meta_leads_message'").catch(() => []);
+  const recentLeads = await sql<{
+    id: string;
+    created_time: string | Date;
+    client_name: string | null;
+    campaign_name: string | null;
+    ad_name: string | null;
+    form_name: string | null;
+  }>(
+    `select l.id, l.created_time, c.name as client_name, l.campaign_name, l.ad_name, l.form_name
+     from meta_leads l
+     left join clients c on c.id = l.client_id
+     order by l.created_time desc
+     limit 40`,
+  ).catch(() => []);
   const wanted = ["New", "Attempted", "Answered", "Booked", "Pending", "Won", "Lost"];
   const cards = [...reports.cards, ...reports.onboarding, ...reports.paused, ...reports.churned];
   const rows = cards.map((card) => {
@@ -135,6 +168,8 @@ export async function getLeadBoard() {
       leads30: card.windows["30d"].leads,
       form30: card.windows["30d"].leadsForm,
       website30: card.windows["30d"].leadsWebsite,
+      form7: card.windows["7d"].leadsForm,
+      website7: card.windows["7d"].leadsWebsite,
       cpl7: card.windows["7d"].cpl,
       target: card.client.cplTargetHigh,
       health: card.health,
@@ -148,6 +183,15 @@ export async function getLeadBoard() {
     trackerLoaded: stages.length > 0,
     highlevelCount: Number(highlevel[0]?.n ?? 0),
     highlevelMessage: highlevelHealth[0]?.message ?? null,
+    leadMessage: leadNote[0]?.value ?? null,
+    recentLeads: recentLeads.map((lead) => ({
+      id: lead.id,
+      createdTime: new Date(lead.created_time).toISOString(),
+      clientName: lead.client_name,
+      campaignName: lead.campaign_name,
+      adName: lead.ad_name,
+      formName: lead.form_name,
+    })),
   };
 }
 
@@ -161,10 +205,31 @@ export async function getTrendBoard() {
     const group = cards.filter((card) => card.currency === currency);
     const accountIds = group.flatMap((card) => card.accounts.map((account) => account.id));
     const windowEnd = group.map((card) => card.windowEnd).sort().at(-1) ?? "";
-    const days = accountIds.length
-      ? await sql<{ date: string | Date; spend: string | number; leads_form: string | number; leads_website: string | number; account_id: string }>(
-          `select date, spend, leads_form, leads_website, account_id from insight_daily
+    const campaigns = accountIds.length
+      ? await sql<{ id: string; account_id: string; name: string }>(
+          "select id, account_id, name from campaigns where account_id = any($1::text[])",
+          [accountIds],
+        )
+      : [];
+    const cgfByAccount = new Map<string, Set<string>>();
+    for (const campaign of campaigns) {
+      if (!/\bCGF\b/i.test(campaign.name)) continue;
+      const set = cgfByAccount.get(campaign.account_id) ?? new Set<string>();
+      set.add(campaign.id);
+      cgfByAccount.set(campaign.account_id, set);
+    }
+    const accountDays = accountIds.length
+      ? await sql<{ date: string | Date; spend: string | number; leads_form: string | number; leads_website: string | number; account_id: string; campaign_id: string | null }>(
+          `select date, spend, leads_form, leads_website, account_id, campaign_id from insight_daily
            where grain = 'account' and account_id = any($1::text[])
+           order by date`,
+          [accountIds],
+        )
+      : [];
+    const campaignDays = accountIds.length
+      ? await sql<{ date: string | Date; spend: string | number; leads_form: string | number; leads_website: string | number; account_id: string; campaign_id: string | null }>(
+          `select date, spend, leads_form, leads_website, account_id, campaign_id from insight_daily
+           where grain = 'campaign' and account_id = any($1::text[])
            order by date`,
           [accountIds],
         )
@@ -173,8 +238,16 @@ export async function getTrendBoard() {
     for (const card of group) {
       for (const account of card.accounts) launchByAccount.set(account.id, card.client.launchDate);
     }
+    const days = [
+      ...accountDays.filter((row) => !cgfByAccount.has(row.account_id)),
+      ...campaignDays.filter((row) => {
+        const ids = cgfByAccount.get(row.account_id);
+        return Boolean(ids && row.campaign_id && ids.has(row.campaign_id));
+      }),
+    ];
     const usable = days.filter((row) => {
       const date = String(row.date).slice(0, 10);
+      if (cgfByAccount.has(row.account_id)) return true;
       const launch = launchByAccount.get(row.account_id);
       return !launch || launch < "2010-01-01" || date >= launch;
     });
@@ -183,14 +256,19 @@ export async function getTrendBoard() {
       windowEnd,
       months: bucket(usable, "month"),
       weeks: bucket(usable, "week"),
-      clients: group.map((card) => ({
-        slug: card.client.slug,
-        name: card.client.name,
-        spend7: card.windows["7d"].spend,
-        leads7: card.windows["7d"].leads,
-        cpl7: card.windows["7d"].cpl,
-        health: card.health,
-      })),
+      clients: group.map((card) => {
+        const ids = new Set(card.accounts.map((account) => account.id));
+        const mine = usable.filter((row) => ids.has(row.account_id));
+        return {
+          slug: card.client.slug,
+          name: card.client.name,
+          spend7: card.windows["7d"].spend,
+          leads7: card.windows["7d"].leads,
+          cpl7: card.windows["7d"].cpl,
+          health: card.health,
+          weeks: spark(mine),
+        };
+      }),
     });
   }
   return { blocks, cards };
@@ -225,6 +303,13 @@ function bucket(
       priorCpl,
     };
   });
+}
+
+function spark(
+  rows: { date: string | Date; spend: string | number; leads_form: string | number; leads_website: string | number }[],
+): { key: string; spend: number; leads: number }[] {
+  const weeks = bucket(rows, "week");
+  return weeks.slice(-8).map((week) => ({ key: week.key, spend: week.spend, leads: week.leads }));
 }
 
 function weekStart(iso: string): string {

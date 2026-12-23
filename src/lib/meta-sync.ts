@@ -131,6 +131,8 @@ export async function syncMeta(
       }),
     );
     await rematchAccounts();
+    const { syncMetaLeads } = await import("./meta-leads");
+    await syncMetaLeads().catch(() => undefined);
     if (failures.length > 0 && synced === 0) throw new Error(failures[0]);
 
     await sql(`insert into app_meta (key, value) values ('data_source', 'meta') on conflict (key) do update set value = excluded.value`);

@@ -34,7 +34,7 @@ export function ReportsView({
         <div>
           <h1>Client reports</h1>
           <p className="sub">
-            Matched CGF clients only. Results start on the Notion Launch Date when that date exists. Click a card for the ad-level read.
+            Matched CGF clients only. When a campaign name contains CGF, totals count those campaigns. Otherwise results start on the Notion Launch Date. Click a card for Quick View.
           </p>
           {payload.sync.lastSyncedAt ? (
             <p className="kicker" style={{ marginTop: 10 }}>
@@ -136,7 +136,7 @@ function LifecycleSection({ title, cards, onOpen }: { title: string; cards: Clie
 function ClientCardView({ card, onOpen }: { card: ClientCard; onOpen: (slug: string) => void }) {
   const currency = card.currency;
   return (
-    <article className={`card ${card.health}`}>
+    <article className={`card ${card.health}`} onClick={() => onOpen(card.client.slug)}>
       <div className="card-top">
         <div>
           <h2><button className="linkish" onClick={() => onOpen(card.client.slug)}>{card.client.name}</button></h2>
@@ -180,9 +180,9 @@ function ClientCardView({ card, onOpen }: { card: ClientCard; onOpen: (slug: str
           Open quick view
         </button>
         <div className="right-actions">
-          <Link href={`/c/${card.client.slug}`}>Full report</Link>
+          <Link href={`/c/${card.client.slug}`} onClick={(event) => event.stopPropagation()}>Full report</Link>
           {card.accounts[0] ? (
-            <a href={adsManagerUrl(card.accounts[0].metaAccountId)} target="_blank" rel="noreferrer">
+            <a href={adsManagerUrl(card.accounts[0].metaAccountId)} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
               Ads Manager
             </a>
           ) : null}
