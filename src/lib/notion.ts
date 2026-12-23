@@ -23,6 +23,9 @@ export type HubRecord = {
   launchDate: string | null;
   endDate: string | null;
   churnReason: string | null;
+  contractLabel: string | null;
+  csmName: string | null;
+  driveUrl: string | null;
 };
 
 export type CheckinRecord = {
@@ -155,6 +158,9 @@ export function hubFromUnknown(row: Record<string, unknown>): HubRecord | null {
       ? dateValue(properties["End Date"]?.date?.start ?? propText(properties["End Date"]))
       : dateValue(row["date:End Date:start"] ?? row["End Date"]),
     churnReason: properties ? propText(properties["Churn Reason"]) : textValue(row["Churn Reason"]),
+    contractLabel: properties ? propText(properties.Contract) : textValue(row.Contract),
+    csmName: properties ? propText(properties.CSM) : textValue(row.CSM),
+    driveUrl: safeHttpUrl(properties ? propText(properties["Client Drive"]) : row["Client Drive"]),
   };
 }
 
@@ -219,15 +225,20 @@ async function queryDatabase(databaseId: string): Promise<NotionPage[]> {
   return rows;
 }
 
-export async function fetchLiveNotion(): Promise<{ hub: HubRecord[]; checkins: CheckinRecord[] }> {
-  const [hubPages, checkinPages] = await Promise.all([
-    queryDatabase(CLIENT_HUB_DATABASE_ID),
-    queryDatabase(AD_CHECKIN_DATABASE_ID),
-  ]);
+export async function fetchLiveNotion(): Promise<{ hub: HubRecord[]; checkins: CheckinRecord[]; checkinError: string | null }> {
+  const hubPages = await queryDatabase(CLIENT_HUB_DATABASE_ID);
+  let checkinPages: NotionPage[] = [];
+  let checkinError: string | null = null;
+  try {
+    checkinPages = await queryDatabase(AD_CHECKIN_DATABASE_ID);
+  } catch (error) {
+    checkinError = error instanceof Error ? error.message : "Ad Check-in Tracker could not be read";
+  }
   return {
     hub: hubPages.map((page) => hubFromUnknown(page as unknown as Record<string, unknown>)).filter((row): row is HubRecord => row != null),
     checkins: checkinPages
       .map((page) => checkinFromUnknown(page as unknown as Record<string, unknown>))
       .filter((row): row is CheckinRecord => row != null),
+    checkinError,
   };
 }

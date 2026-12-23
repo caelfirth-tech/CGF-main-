@@ -15,10 +15,10 @@ import {
 } from "recharts";
 
 const tooltipStyle = {
-  background: "#141414",
-  border: "1px solid #2c2c2c",
+  background: "#ffffff",
+  border: "1px solid #e2e8f0",
   borderRadius: 8,
-  color: "#f3f3f3",
+  color: "#1b2430",
 };
 
 export function SpendLeadsChart({
@@ -29,13 +29,13 @@ export function SpendLeadsChart({
   return (
     <ResponsiveContainer width="100%" height={220}>
       <ComposedChart data={data}>
-        <CartesianGrid stroke="#222" vertical={false} />
-        <XAxis dataKey="date" tick={{ fill: "#8d8d8d", fontSize: 11 }} tickFormatter={(v) => String(v).slice(5)} />
-        <YAxis yAxisId="spend" tick={{ fill: "#8d8d8d", fontSize: 11 }} />
-        <YAxis yAxisId="leads" orientation="right" tick={{ fill: "#8d8d8d", fontSize: 11 }} domain={[0, (max: number) => Math.ceil(max * 1.15)]} />
+        <CartesianGrid stroke="#e2e8f0" vertical={false} />
+        <XAxis dataKey="date" tick={{ fill: "#5b6775", fontSize: 11 }} tickFormatter={(v) => String(v).slice(5)} />
+        <YAxis yAxisId="spend" tick={{ fill: "#5b6775", fontSize: 11 }} />
+        <YAxis yAxisId="leads" orientation="right" tick={{ fill: "#5b6775", fontSize: 11 }} domain={[0, (max: number) => Math.ceil(max * 1.15)]} />
         <Tooltip contentStyle={tooltipStyle} />
-        <Bar yAxisId="spend" dataKey="spend" fill="#3ddc84" radius={[3, 3, 0, 0]} />
-        <Line yAxisId="leads" type="monotone" dataKey="leads" stroke="#f3f3f3" dot={false} strokeWidth={2} />
+        <Bar yAxisId="spend" dataKey="spend" fill="#178a4b" radius={[3, 3, 0, 0]} />
+        <Line yAxisId="leads" type="monotone" dataKey="leads" stroke="#0f2744" dot={false} strokeWidth={2} />
       </ComposedChart>
     </ResponsiveContainer>
   );
@@ -49,12 +49,12 @@ export function CplBars({
   return (
     <ResponsiveContainer width="100%" height={220}>
       <BarChart data={data}>
-        <CartesianGrid stroke="#222" vertical={false} />
+        <CartesianGrid stroke="#e2e8f0" vertical={false} />
         <XAxis dataKey="name" hide />
-        <YAxis tick={{ fill: "#8d8d8d", fontSize: 11 }} />
+        <YAxis tick={{ fill: "#5b6775", fontSize: 11 }} />
         <Tooltip contentStyle={tooltipStyle} />
-        <Bar dataKey="cpl" fill="#e0b04a" radius={[3, 3, 0, 0]} />
-        <Bar dataKey="target" fill="#3a3a3a" radius={[3, 3, 0, 0]} />
+        <Bar dataKey="cpl" fill="#b78105" radius={[3, 3, 0, 0]} />
+        <Bar dataKey="target" fill="#cbd5e1" radius={[3, 3, 0, 0]} />
       </BarChart>
     </ResponsiveContainer>
   );
@@ -71,10 +71,10 @@ export function TrendChart({
   return (
     <ResponsiveContainer width="100%" height={240}>
       <LineChart data={rows}>
-        <CartesianGrid stroke="#222" vertical={false} />
-        <XAxis dataKey="label" tick={{ fill: "#8d8d8d", fontSize: 11 }} />
-        <YAxis yAxisId="cpl" tick={{ fill: "#8d8d8d", fontSize: 11 }} />
-        <YAxis yAxisId="spend" orientation="right" tick={{ fill: "#8d8d8d", fontSize: 11 }} />
+        <CartesianGrid stroke="#e2e8f0" vertical={false} />
+        <XAxis dataKey="label" tick={{ fill: "#5b6775", fontSize: 11 }} />
+        <YAxis yAxisId="cpl" tick={{ fill: "#5b6775", fontSize: 11 }} />
+        <YAxis yAxisId="spend" orientation="right" tick={{ fill: "#5b6775", fontSize: 11 }} />
         <Tooltip contentStyle={tooltipStyle} />
         <Legend />
         <Line yAxisId="cpl" type="monotone" dataKey="cpl" stroke="#3ddc84" strokeWidth={2} />
@@ -93,14 +93,14 @@ export function MonthChart({
   return (
     <ResponsiveContainer width="100%" height={240}>
       <ComposedChart data={data}>
-        <CartesianGrid stroke="#222" vertical={false} />
-        <XAxis dataKey="month" tick={{ fill: "#8d8d8d", fontSize: 11 }} />
-        <YAxis yAxisId="spend" tick={{ fill: "#8d8d8d", fontSize: 11 }} />
-        <YAxis yAxisId="cpl" orientation="right" tick={{ fill: "#8d8d8d", fontSize: 11 }} />
+        <CartesianGrid stroke="#e2e8f0" vertical={false} />
+        <XAxis dataKey="month" tick={{ fill: "#5b6775", fontSize: 11 }} />
+        <YAxis yAxisId="spend" tick={{ fill: "#5b6775", fontSize: 11 }} />
+        <YAxis yAxisId="cpl" orientation="right" tick={{ fill: "#5b6775", fontSize: 11 }} />
         <Tooltip contentStyle={tooltipStyle} />
         <Legend />
-        <Bar yAxisId="spend" dataKey="spend" fill="#3ddc84" radius={[3, 3, 0, 0]} />
-        <Line yAxisId="cpl" type="monotone" dataKey="cpl" name="cpl" stroke="#f3f3f3" dot={false} />
+        <Bar yAxisId="spend" dataKey="spend" fill="#178a4b" radius={[3, 3, 0, 0]} />
+        <Line yAxisId="cpl" type="monotone" dataKey="cpl" name="cpl" stroke="#0f2744" dot={false} />
       </ComposedChart>
     </ResponsiveContainer>
   );

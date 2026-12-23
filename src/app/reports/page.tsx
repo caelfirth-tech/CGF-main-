@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/AppShell";
 import { ReportsView } from "@/components/ReportsView";
 import { getAgencyBlocks, getQuickView, getReportsPayload } from "@/lib/queries";
-import { getViewer } from "@/lib/viewer";
+import { getSession } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -12,7 +12,7 @@ export default async function ReportsPage({
   searchParams: Promise<{ client?: string }>;
 }) {
   const params = await searchParams;
-  const viewer = await getViewer();
+  const viewer = await getSession();
   const payload = await getReportsPayload();
   const agency = await getAgencyBlocks();
   const slug = params.client && /^[a-z0-9-]+$/.test(params.client) ? params.client : null;

@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CGF Client Reports",
-  description: "Client Meta Ads reporting for CGF Media",
+  title: "CGF Success OS",
+  description: "Client success, cash, and ad reporting for CGF Media",
 };
 
 export default function RootLayout({

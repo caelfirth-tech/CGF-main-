@@ -93,9 +93,9 @@ export async function applyHubRecords(records: HubRecord[]): Promise<number> {
       `insert into clients (
          id, slug, name, stage, lifecycle, hub_status, notion_page_id, notion_url, client_code,
          defcon, trade, offer, service_area, ad_spend_day, ad_performance, cash_collected, billing_status,
-         stat_sheet_url, launch_date, end_date, churn_reason, source
+         stat_sheet_url, launch_date, end_date, churn_reason, contract_label, csm_name, drive_url, source
        ) values (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,'notion'
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'notion'
        )
        on conflict (id) do update set
          name = excluded.name,
@@ -117,6 +117,9 @@ export async function applyHubRecords(records: HubRecord[]): Promise<number> {
          launch_date = excluded.launch_date,
          end_date = excluded.end_date,
          churn_reason = excluded.churn_reason,
+         contract_label = excluded.contract_label,
+         csm_name = excluded.csm_name,
+         drive_url = excluded.drive_url,
          source = 'notion'`,
       [
         id,
@@ -140,6 +143,9 @@ export async function applyHubRecords(records: HubRecord[]): Promise<number> {
         record.launchDate,
         record.endDate,
         record.churnReason,
+        record.contractLabel,
+        record.csmName,
+        record.driveUrl,
       ],
     );
     count += 1;
@@ -263,7 +269,23 @@ export async function applyMetaAccounts(accounts: MetaAccountSnapshot[]): Promis
     }
     count += 1;
   }
-  await sql("update ad_accounts set hidden = true, shown_as = 'hidden' where meta_account_id = $1", ["1384183329435078"]);
+  const own = accounts.find((account) => numericAccountId(account.account_id || account.id || "") === "1384183329435078");
+  if (own) {
+    const metaId = "1384183329435078";
+    const existing = await sql<{ id: string }>("select id from ad_accounts where meta_account_id = $1", [metaId]);
+    if (existing[0]) {
+      await sql(`update ad_accounts set name = $2, hidden = true, shown_as = 'hidden' where meta_account_id = $1`, [
+        metaId,
+        own.name?.trim() || "CGF MEDIA CORPORATION",
+      ]);
+    } else {
+      await sql(
+        `insert into ad_accounts (id, client_id, meta_account_id, name, currency, timezone, shown_as, hidden)
+         values ($1,null,$2,$3,$4,$5,'hidden',true)`,
+        [`acc_${metaId}`, metaId, own.name?.trim() || "CGF MEDIA CORPORATION", own.currency || "CAD", own.timezone_name || own.timezone || "America/Toronto"],
+      );
+    }
+  }
   await rematchAccounts();
   return count;
 }
@@ -432,13 +454,21 @@ export async function syncNotionLive(): Promise<{ ok: boolean; message: string; 
   await wipeSampleData();
   const hub = await applyHubRecords(live.hub);
   await rememberHubMetaHints(live.hub);
-  const checkins = await applyCheckinRecords(live.checkins);
+  const checkins = live.checkins.length ? await applyCheckinRecords(live.checkins) : 0;
   await rematchAccounts();
   await sql(
     `insert into app_meta (key, value) values ('notion_source', 'live')
      on conflict (key) do update set value = excluded.value`,
   );
-  return { ok: true, message: `Synced ${hub} Client HUB rows and ${checkins} ad check-ins.`, hub, checkins };
+  const checkinNote = live.checkinError
+    ? ` Ad Check-in Tracker was not readable: ${live.checkinError}`
+    : "";
+  return {
+    ok: true,
+    message: `Synced ${hub} Client HUB rows and ${checkins} ad check-ins.${checkinNote}`,
+    hub,
+    checkins,
+  };
 }
 
 export async function accountStats(): Promise<{ accountCount: number; matchedCount: number }> {
