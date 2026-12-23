@@ -143,9 +143,24 @@ export async function getTasksPage() {
 
 export async function getMeetings() {
   await ready();
-  return sql<{ id: string; title: string | null; client_name: string | null; started_at: string | Date | null; summary: string | null; url: string | null }>(
+  const fathom = await sql<{ id: string; title: string | null; client_name: string | null; started_at: string | Date | null; summary: string | null; url: string | null }>(
     "select id, title, client_name, started_at, summary, url from fathom_meetings order by started_at desc nulls last",
   );
+  const highlevel = await sql<{ id: string; title: string | null; client_name: string | null; starts_at: string | Date | null }>(
+    "select id, title, client_name, starts_at from calendar_events where source = 'highlevel' order by starts_at desc nulls last",
+  );
+  return [
+    ...fathom.map((meeting) => ({ ...meeting, source: "Fathom" })),
+    ...highlevel.map((event) => ({
+      id: event.id,
+      title: event.title,
+      client_name: event.client_name,
+      started_at: event.starts_at,
+      summary: "HighLevel appointment",
+      url: null,
+      source: "HighLevel",
+    })),
+  ];
 }
 
 export async function getWhatsApp() {

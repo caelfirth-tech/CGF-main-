@@ -11,18 +11,17 @@ export default async function MeetingsPage() {
       <div className="page-head">
         <div>
           <h1>Meetings</h1>
-          <p className="sub">Fathom call notes. Calendar and HighLevel meetings appear when those sources are connected.</p>
+          <p className="sub">Fathom call notes and HighLevel appointments.</p>
         </div>
       </div>
       {!sourceConnected("fathom") ? <div className="banner">Fathom is not connected.</div> : null}
-      {!sourceConnected("calendar") ? <div className="banner">Google Calendar is not connected.</div> : null}
       {!sourceConnected("highlevel") ? <div className="banner">HighLevel is not connected.</div> : null}
       <div className="plain-list">
         {meetings.map((meeting) => (
           <div className="plain-row" key={meeting.id}>
             <div>
               <strong>{meeting.title ?? "Meeting"}</strong>
-              <div className="note">{meeting.summary ?? "No notes loaded"}</div>
+              <div className="note">{[meeting.source, meeting.client_name, meeting.summary ?? "No notes loaded"].filter(Boolean).join(" · ")}</div>
             </div>
             {meeting.url ? <a href={meeting.url} target="_blank" rel="noreferrer">Open</a> : null}
           </div>

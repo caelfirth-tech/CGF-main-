@@ -16,7 +16,6 @@ export default async function LeadsPage() {
         </div>
       </div>
       {!sourceConnected("meta") ? <div className="banner">Meta is not connected.</div> : null}
-      {!sourceConnected("sheets") ? <div className="banner">Stat Sheet trackers are not connected.</div> : null}
       {!sourceConnected("highlevel") ? <div className="banner">HighLevel is not connected.</div> : null}
       <table>
         <thead>

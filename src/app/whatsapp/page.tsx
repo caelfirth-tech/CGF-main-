@@ -22,6 +22,7 @@ export default async function WhatsAppPage() {
               <strong>{thread.name}</strong>
               <div className="note">{thread.last_message ?? "No message loaded"}</div>
             </div>
+            {thread.waiting_on_us ? <span className="pill warn">Waiting on a reply</span> : null}
           </div>
         ))}
       </div>

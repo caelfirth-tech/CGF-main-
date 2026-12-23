@@ -22,11 +22,10 @@ export default async function ExecutivePage() {
       <div className="page-head">
         <div>
           <h1>Company money</h1>
-          <p className="sub">Executive-only totals. Missing Stripe or QuickBooks stays blank.</p>
+          <p className="sub">Executive-only totals. Missing Stripe stays blank.</p>
         </div>
       </div>
       {!sourceConnected("stripe") ? <div className="banner">Stripe is not connected.</div> : null}
-      {!sourceConnected("quickbooks") ? <div className="banner">QuickBooks is not connected.</div> : null}
       <div className="kpi-row">
         <div className="kpi">
           <span className="kicker">Stripe recent charges</span>
