@@ -11,7 +11,7 @@ export default async function TicketsPage() {
       <div className="page-head">
         <div>
           <h1>Tickets</h1>
-          <p className="sub">App-owned tickets. These stay in the app database and are not written to Notion or ClickUp.</p>
+          <p className="sub">App-owned tickets. These stay in the app database and are not written to Notion.</p>
         </div>
       </div>
       <TicketForm />

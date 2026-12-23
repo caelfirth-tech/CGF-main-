@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { PageFrame } from "@/components/PageFrame";
+import { money } from "@/lib/format";
+import { lifecycleLabel } from "@/lib/lifecycle";
 import { getOverview } from "@/lib/os-data";
 import { getSession } from "@/lib/roles";
-import { lifecycleLabel } from "@/lib/lifecycle";
 
 export const dynamic = "force-dynamic";
 
@@ -20,40 +21,101 @@ export default async function OverviewPage() {
     <PageFrame path="/">
       <div className="page-head">
         <div>
-          <h1>Overview</h1>
-          <p className="sub">Client status from Notion Client HUB. Company money stays on the executive page.</p>
+          <h1>Today</h1>
+          <p className="sub">What needs a CSM today. Company money stays on the executive page.</p>
         </div>
       </div>
+
       <div className="kpi-row">
+        <div className="kpi"><span className="kicker">Needs attention</span><b>{overview.attention.length}</b></div>
+        <div className="kpi"><span className="kicker">Waiting on a reply</span><b>{overview.waiting.length}</b></div>
+        <div className="kpi"><span className="kicker">Renewals in 60 days</span><b>{overview.renewals.length}</b></div>
         <div className="kpi"><span className="kicker">Active clients</span><b>{overview.active}</b></div>
-        <div className="kpi"><span className="kicker">Onboarding</span><b>{overview.onboarding}</b></div>
-        <div className="kpi"><span className="kicker">Paused</span><b>{overview.paused}</b></div>
-        <div className="kpi"><span className="kicker">Watchlist</span><b>{overview.watch}</b></div>
       </div>
+
+      <div className="home-grid">
+        <section className="card">
+          <h2>Needs attention today</h2>
+          {overview.attention.length === 0 ? <p className="note">No DEFCON 1, billing-due, or paused clients.</p> : null}
+          <div className="plain-list">
+            {overview.attention.map((item) => (
+              <div className="plain-row" key={item.slug}>
+                <div>
+                  <strong>{item.name}</strong>
+                  <div className="note">{item.reason}</div>
+                </div>
+                <span className={`health-dot ${item.health}`} aria-hidden="true" />
+                <Link href={`/clients/${item.slug}`}>Open</Link>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="card">
+          <h2>Waiting on a reply</h2>
+          {overview.waiting.length === 0 ? <p className="note">No WhatsApp threads are marked waiting on us.</p> : null}
+          <div className="plain-list">
+            {overview.waiting.map((thread) => (
+              <div className="plain-row" key={thread.id}>
+                <div>
+                  <strong>{thread.name}</strong>
+                  <div className="note">{thread.last_message ?? "No message loaded"}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="card">
+          <h2>Renewals coming up</h2>
+          {overview.renewals.length === 0 ? <p className="note">No Client HUB renewal dates in the next 60 days.</p> : null}
+          <div className="plain-list">
+            {overview.renewals.map((client) => (
+              <div className="plain-row" key={client.slug}>
+                <div>
+                  <strong>{client.name}</strong>
+                  <div className="note">{client.renewalDate} · {client.days} days</div>
+                </div>
+                <Link href={`/clients/${client.slug}`}>Open</Link>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
       <section className="section">
         <h2>Clients</h2>
-        <div className="plain-list">
-          {overview.clients.map((client) => (
-            <div className="plain-row" key={client.slug}>
-              <div>
-                <strong>{client.name}</strong>
-                <div className="note">{lifecycleLabel(client.lifecycle)} · {client.stage}</div>
-              </div>
-              <Link href={`/clients/${client.slug}`}>Open</Link>
-            </div>
-          ))}
-        </div>
-      </section>
-      <section className="section">
-        <h2>Sources</h2>
-        <div className="plain-list">
-          {overview.sources.map((source) => (
-            <div className="plain-row" key={source.id}>
-              <strong>{source.label}</strong>
-              <span className="note">{source.connected ? source.status : "Not connected"}</span>
-            </div>
-          ))}
-        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Client</th>
+              <th>Status</th>
+              <th>Health</th>
+              <th>Paid</th>
+              <th>Owed</th>
+              <th>Renewal</th>
+              <th>Upsell</th>
+            </tr>
+          </thead>
+          <tbody>
+            {overview.clients.map((client) => (
+              <tr key={client.slug}>
+                <td><Link href={`/clients/${client.slug}`}>{client.name}</Link></td>
+                <td><span className="pill">{lifecycleLabel(client.lifecycle)}</span></td>
+                <td>
+                  <span className="health-label">
+                    <span className={`health-dot ${client.health}`} />
+                    {client.health === "good" ? "Healthy" : client.health === "warn" ? "Watch" : client.health === "bad" ? "At risk" : "No signal"}
+                  </span>
+                </td>
+                <td>{client.paid == null ? "—" : money(client.paid, "CAD")}</td>
+                <td>{client.owed == null ? (client.billingStatus === "Due" ? "Due" : "Not available") : money(client.owed, "CAD")}</td>
+                <td>{client.renewalDate ?? "—"}</td>
+                <td>{client.upsell ?? "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </section>
     </PageFrame>
   );

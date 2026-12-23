@@ -31,9 +31,9 @@ export default async function ClientsPage() {
           {clients.map((client) => (
             <tr key={client.slug}>
               <td><Link href={`/clients/${client.slug}`}>{client.name}</Link></td>
-              <td>{lifecycleLabel(client.lifecycle)}</td>
+              <td><span className="pill">{lifecycleLabel(client.lifecycle)}</span></td>
               <td>{client.paid == null ? "—" : money(client.paid, "CAD")}</td>
-              <td>{client.owed == null ? "Not available" : money(client.owed, "CAD")}</td>
+              <td>{client.owed == null ? (client.billingStatus === "Due" ? "Due" : "Not available") : money(client.owed, "CAD")}</td>
               <td>{client.renewalDate ?? "—"}</td>
               <td>{client.upsell ?? "—"}</td>
             </tr>

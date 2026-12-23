@@ -5,7 +5,13 @@ import type { SessionViewer } from "./roles";
 
 function placeholderDate(value: string | Date | null | undefined): string | null {
   if (!value) return null;
-  const iso = value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+  const iso =
+    value instanceof Date
+      ? value.toISOString().slice(0, 10)
+      : /^\d{4}-\d{2}-\d{2}/.test(String(value).trim())
+        ? String(value).trim().slice(0, 10)
+        : null;
+  if (!iso) return null;
   return iso < "2010-01-01" ? null : iso;
 }
 
@@ -54,28 +60,58 @@ export async function getClientCashRows() {
     defcon: row.defcon,
     csmName: row.csm_name && !row.csm_name.includes("user://") ? row.csm_name : null,
     owed: null as number | null,
-    upsell:
-      row.lifecycle === "active" && (row.defcon ?? "").startsWith("3")
-        ? "Healthy account. Review retainer or add-on offer."
-        : row.lifecycle === "active"
-          ? "Review performance before any upsell."
-          : null,
+    upsell: null as string | null,
+    health: healthFromClient(row.lifecycle, row.defcon, row.billing_status),
   }));
+}
+
+function healthFromClient(lifecycle: string, defcon: string | null, billing: string | null): "good" | "warn" | "bad" | "idle" {
+  if ((defcon ?? "").startsWith("1") || lifecycle === "churned") return "bad";
+  if ((defcon ?? "").startsWith("2") || lifecycle === "paused" || billing === "Due") return "warn";
+  if ((defcon ?? "").startsWith("3") || lifecycle === "active") return "good";
+  return "idle";
+}
+
+function daysUntil(iso: string | null): number | null {
+  if (!iso) return null;
+  const target = Date.parse(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(target)) return null;
+  return Math.round((target - Date.now()) / 86400000);
 }
 
 export async function getOverview(session: SessionViewer) {
   const clients = await getClientCashRows();
-  const sources = await getSourceHealth();
-  const active = clients.filter((client) => client.lifecycle === "active").length;
-  const watch = clients.filter((client) => (client.defcon ?? "").startsWith("1") || client.lifecycle === "paused").length;
+  await ready();
+  const waiting = await sql<{ id: string; name: string; last_message: string | null }>(
+    "select id, name, last_message from whatsapp_threads where waiting_on_us = true order by name",
+  );
+  const attention = clients
+    .filter(
+      (client) =>
+        (client.defcon ?? "").startsWith("1") || client.billingStatus === "Due" || client.lifecycle === "paused",
+    )
+    .map((client) => ({
+      slug: client.slug,
+      name: client.name,
+      health: client.health,
+      reason:
+        (client.defcon ?? "").startsWith("1")
+          ? "DEFCON 1"
+          : client.billingStatus === "Due"
+            ? "Billing due"
+            : "Paused",
+    }));
+  const renewals = clients
+    .map((client) => ({ ...client, days: daysUntil(client.renewalDate) }))
+    .filter((client) => client.days != null && client.days >= 0 && client.days <= 60)
+    .sort((a, b) => (a.days ?? 0) - (b.days ?? 0));
   return {
     role: session.role,
-    active,
-    onboarding: clients.filter((client) => client.lifecycle === "onboarding").length,
-    paused: clients.filter((client) => client.lifecycle === "paused").length,
-    watch,
-    sources,
-    clients: clients.slice(0, 8),
+    active: clients.filter((client) => client.lifecycle === "active").length,
+    attention,
+    waiting,
+    renewals,
+    clients,
   };
 }
 
@@ -99,13 +135,10 @@ export async function getTasksPage() {
   const notion = await sql<{ id: string; title: string; status: string | null; client_name: string | null; assignee: string | null; url: string | null }>(
     "select id, title, status, client_name, assignee, url from notion_tasks order by title",
   );
-  const clickup = await sql<{ id: string; title: string; status: string | null; list_name: string | null; url: string | null }>(
-    "select id, title, status, list_name, url from clickup_tasks order by title",
-  );
   const flow = await sql<{ id: string; title: string; status: string | null; client_name: string | null; priority: string | null; url: string | null }>(
     "select id, title, status, client_name, priority, url from content_flow order by title",
   );
-  return { notion, clickup, flow };
+  return { notion, flow };
 }
 
 export async function getMeetings() {

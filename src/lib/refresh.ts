@@ -153,33 +153,6 @@ async function refreshWhatsApp() {
   }
 }
 
-async function refreshClickUp() {
-  const key = process.env.CLICKUP_API_TOKEN?.trim() ?? "";
-  const response = await fetch("https://api.clickup.com/api/v2/team", {
-    headers: { Authorization: key },
-    cache: "no-store",
-  });
-  const body = (await response.json()) as { teams?: { id: string }[]; err?: string };
-  if (!response.ok) throw new Error(body.err || `ClickUp request failed (${response.status})`);
-  const teamId = body.teams?.[0]?.id;
-  if (!teamId) return;
-  const tasksResponse = await fetch(`https://api.clickup.com/api/v2/team/${teamId}/task?include_closed=false`, {
-    headers: { Authorization: key },
-    cache: "no-store",
-  });
-  const tasksBody = (await tasksResponse.json()) as { tasks?: Record<string, unknown>[]; err?: string };
-  if (!tasksResponse.ok) throw new Error(tasksBody.err || `ClickUp tasks failed (${tasksResponse.status})`);
-  await sql("delete from clickup_tasks");
-  for (const task of tasksBody.tasks ?? []) {
-    const status = task.status && typeof task.status === "object" ? String((task.status as { status?: string }).status ?? "") : null;
-    const list = task.list && typeof task.list === "object" ? String((task.list as { name?: string }).name ?? "") : null;
-    await sql(
-      `insert into clickup_tasks (id, title, status, list_name, url) values ($1,$2,$3,$4,$5)`,
-      [String(task.id), String(task.name ?? "Task"), status, list, typeof task.url === "string" ? task.url : null],
-    );
-  }
-}
-
 async function refreshSlack() {
   const key = process.env.SLACK_BOT_TOKEN?.trim() ?? "";
   const response = await fetch("https://slack.com/api/conversations.history?channel=C0CFBKJJ030&limit=20", {
@@ -260,7 +233,6 @@ export async function refreshAllSources(): Promise<void> {
   const jobs: [SourceId, () => Promise<void>][] = [
     ["fathom", refreshFathom],
     ["whatsapp", refreshWhatsApp],
-    ["clickup", refreshClickUp],
     ["slack", refreshSlack],
     ["stripe", refreshStripe],
     ["highlevel", refreshHighLevel],

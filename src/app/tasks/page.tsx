@@ -11,11 +11,10 @@ export default async function TasksPage() {
       <div className="page-head">
         <div>
           <h1>Tasks</h1>
-          <p className="sub">Notion tasks and content flow, plus ClickUp when connected. Read-only.</p>
+          <p className="sub">Notion Tasks and Content Flow. Read-only.</p>
         </div>
       </div>
-      {!sourceConnected("notion") ? <div className="banner">Notion is not connected. Task rows stay empty until the token is added and a refresh runs.</div> : null}
-      {!sourceConnected("clickup") ? <div className="banner">ClickUp is not connected.</div> : null}
+      {!sourceConnected("notion") ? <div className="banner">Notion is not connected. Task rows stay empty until a token or ingest refresh lands.</div> : null}
       <section className="section">
         <h2>Notion tasks</h2>
         <TaskTable rows={data.notion.map((row) => ({ id: row.id, title: row.title, meta: [row.client_name, row.status, row.assignee].filter(Boolean).join(" · "), url: row.url }))} />
@@ -23,10 +22,6 @@ export default async function TasksPage() {
       <section className="section">
         <h2>Content flow</h2>
         <TaskTable rows={data.flow.map((row) => ({ id: row.id, title: row.title, meta: [row.client_name, row.status, row.priority].filter(Boolean).join(" · "), url: row.url }))} />
-      </section>
-      <section className="section">
-        <h2>ClickUp</h2>
-        <TaskTable rows={data.clickup.map((row) => ({ id: row.id, title: row.title, meta: [row.list_name, row.status].filter(Boolean).join(" · "), url: row.url }))} />
       </section>
     </PageFrame>
   );

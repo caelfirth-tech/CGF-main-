@@ -8,7 +8,6 @@ export type SourceId =
   | "calendar"
   | "drive"
   | "slack"
-  | "clickup"
   | "stripe"
   | "quickbooks";
 
@@ -49,7 +48,6 @@ export function listSourceStates(): SourceState[] {
       secretNames: ["GOOGLE_SERVICE_ACCOUNT_JSON"],
     },
     { id: "slack", label: "Slack", connected: has("SLACK_BOT_TOKEN"), secretNames: ["SLACK_BOT_TOKEN"] },
-    { id: "clickup", label: "ClickUp", connected: has("CLICKUP_API_TOKEN"), secretNames: ["CLICKUP_API_TOKEN"] },
     { id: "stripe", label: "Stripe", connected: has("STRIPE_SECRET_KEY"), secretNames: ["STRIPE_SECRET_KEY"] },
     {
       id: "quickbooks",
