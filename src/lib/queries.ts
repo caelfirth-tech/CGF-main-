@@ -172,7 +172,7 @@ export async function getSyncInfo(): Promise<SyncInfo> {
     notionConfigured: Boolean(process.env.NOTION_TOKEN?.trim()),
     accountCount: stats.accountCount,
     matchedCount: stats.matchedCount,
-    metaConnected: stats.accountCount > 0,
+    metaConnected: Boolean(process.env.META_ACCESS_TOKEN?.trim()) || stats.accountCount > 0,
   };
 }
 

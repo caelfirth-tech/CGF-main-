@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { PageFrame } from "@/components/PageFrame";
 import { money } from "@/lib/format";
 import { getExecutiveMoney } from "@/lib/os-data";
@@ -13,6 +14,7 @@ export default async function ExecutivePage() {
       <PageFrame path="/executive">
         <h1>Executive only</h1>
         <p className="sub">Company cash, profit, and margins are hidden from CSM accounts.</p>
+        <p className="note"><Link href="/">Back to Overview</Link></p>
       </PageFrame>
     );
   }

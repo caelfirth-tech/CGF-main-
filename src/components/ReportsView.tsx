@@ -69,8 +69,8 @@ export function ReportsView({
         </div>
       </div>
 
-      {!payload.sync.metaConnected ? (
-        <div className="banner">Meta is not connected.</div>
+      {!payload.sync.tokenConfigured ? (
+        <div className="banner">Meta is not connected. Spend, leads, and CPL stay blank until the Meta token is available.</div>
       ) : null}
 
       {payload.cards.length === 0 && payload.sync.metaConnected ? (

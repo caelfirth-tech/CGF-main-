@@ -40,11 +40,13 @@ export default async function OverviewPage() {
           <div className="plain-list">
             {overview.attention.map((item) => (
               <div className="plain-row" key={item.slug}>
-                <div>
-                  <strong>{item.name}</strong>
-                  <div className="note">{item.reason}</div>
+                <div className="attention-name">
+                  <span className={`health-dot ${item.health}`} aria-hidden="true" />
+                  <div>
+                    <strong>{item.name}</strong>
+                    <div className="note">{item.reason}</div>
+                  </div>
                 </div>
-                <span className={`health-dot ${item.health}`} aria-hidden="true" />
                 <Link href={`/clients/${item.slug}`}>Open</Link>
               </div>
             ))}
@@ -85,6 +87,7 @@ export default async function OverviewPage() {
 
       <section className="section">
         <h2>Clients</h2>
+        <div className="table-scroll">
         <table>
           <thead>
             <tr>
@@ -116,6 +119,7 @@ export default async function OverviewPage() {
             ))}
           </tbody>
         </table>
+        </div>
       </section>
     </PageFrame>
   );

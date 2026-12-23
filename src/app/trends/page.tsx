@@ -13,6 +13,7 @@ export default async function TrendsPage() {
           <p className="sub">7-day CPL against the prior window, using complete Meta days only.</p>
         </div>
       </div>
+      <div className="table-scroll">
       <table>
         <thead>
           <tr><th>Client</th><th>7-day spend</th><th>7-day leads</th><th>7-day CPL</th><th>30-day CPL</th></tr>
@@ -29,6 +30,7 @@ export default async function TrendsPage() {
           ))}
         </tbody>
       </table>
+      </div>
     </PageFrame>
   );
 }

@@ -17,6 +17,7 @@ export default async function LeadsPage() {
       </div>
       {!sourceConnected("meta") ? <div className="banner">Meta is not connected.</div> : null}
       {!sourceConnected("highlevel") ? <div className="banner">HighLevel is not connected.</div> : null}
+      <div className="table-scroll">
       <table>
         <thead>
           <tr><th>Client</th><th>7-day leads</th><th>30-day leads</th><th>7-day CPL</th></tr>
@@ -32,6 +33,7 @@ export default async function LeadsPage() {
           ))}
         </tbody>
       </table>
+      </div>
     </PageFrame>
   );
 }

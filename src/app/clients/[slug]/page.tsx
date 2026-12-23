@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { PageFrame } from "@/components/PageFrame";
 import { money } from "@/lib/format";
 import { lifecycleLabel } from "@/lib/lifecycle";
+import { plainText } from "@/lib/names";
 import { getClientWorkspace } from "@/lib/os-data";
 
 export const dynamic = "force-dynamic";
@@ -29,9 +30,9 @@ export default async function ClientWorkspacePage({ params }: { params: Promise<
       </div>
       <section className="section">
         <h2>Notion context</h2>
-        <p className="note">{hub?.trade ?? "Trade not set"} · {hub?.offer ?? "Offer not set"}</p>
-        <p className="note">{hub?.service_area ?? "Service area not set"}</p>
-        <p className="note">{hub?.checkin_notes ?? "No check-in notes yet."}</p>
+        <p className="note">{hub?.trade ? plainText(hub.trade) : "Trade not set"} · {hub?.offer ? plainText(hub.offer) : "Offer not set"}</p>
+        <p className="note">{hub?.service_area ? plainText(hub.service_area) : "Service area not set"}</p>
+        <p className="note checkin-notes">{hub?.checkin_notes ? plainText(hub.checkin_notes) : "No check-in notes yet."}</p>
         <div className="right-actions" style={{ marginTop: 10 }}>
           {hub?.notion_url ? <a href={hub.notion_url} target="_blank" rel="noreferrer">Notion</a> : null}
           {hub?.stat_sheet_url ? <a href={hub.stat_sheet_url} target="_blank" rel="noreferrer">Stat Sheet</a> : null}

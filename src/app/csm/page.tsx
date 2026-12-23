@@ -19,6 +19,7 @@ export default async function CsmPage() {
         </div>
       </div>
       {!sourceConnected("slack") ? <div className="banner">Slack is not connected.</div> : null}
+      <div className="table-scroll">
       <table>
         <thead>
           <tr><th>Client</th><th>CSM</th><th>Status</th><th>DEFCON</th></tr>
@@ -34,6 +35,7 @@ export default async function CsmPage() {
           ))}
         </tbody>
       </table>
+      </div>
       <section className="section">
         <h2>Standup</h2>
         {slack.length === 0 ? <p className="note">No Slack posts loaded.</p> : slack.map((post) => (

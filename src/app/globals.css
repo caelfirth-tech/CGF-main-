@@ -494,12 +494,66 @@ td {
   color: var(--muted);
 }
 
+.attention-name {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.attention-name .health-dot {
+  margin-top: 5px;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.table-scroll table {
+  min-width: 640px;
+}
+
+.table-scroll th,
+.table-scroll td {
+  white-space: nowrap;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+.checkin-notes {
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
+.right-actions {
+  font-size: 13px;
+  color: #0f2744;
+}
+
+th {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 @media (max-width: 1100px) {
   .grid, .kpi-row, .charts, .tier-grid, .report-kpis, .notion-grid, .home-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 800px) {
   .app { grid-template-columns: 1fr; }
-  .sidebar { position: relative; height: auto; }
+  .sidebar {
+    position: relative;
+    height: auto;
+    padding: 12px;
+  }
+  .brand { padding-bottom: 8px; }
+  .nav-label { display: none; }
+  .nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .nav a { padding: 7px 9px; font-size: 13px; }
+  .sidebar-user { margin-top: 10px; }
   .grid, .kpi-row, .charts, .tier-grid, .report-kpis, .notion-grid, .home-grid { grid-template-columns: 1fr; }
   .main { padding: 18px 14px 36px; }
+  .page-head { flex-direction: column; }
 }

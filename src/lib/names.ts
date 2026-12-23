@@ -20,6 +20,10 @@ export function stripHtml(value: string): string {
   return value.replace(/<[^>]+>/g, "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
+export function plainText(value: string): string {
+  return stripHtml(value).replace(/\\([\\`*_{}\[\]()#+\-.!$])/g, "$1");
+}
+
 export function normalizeName(value: string): string {
   return stripHtml(value)
     .toLowerCase()

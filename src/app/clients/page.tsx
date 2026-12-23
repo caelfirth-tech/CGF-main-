@@ -16,6 +16,7 @@ export default async function ClientsPage() {
           <p className="sub">Per-client status, cash collected, billing, and renewal. Company totals are executive-only.</p>
         </div>
       </div>
+      <div className="table-scroll">
       <table>
         <thead>
           <tr>
@@ -40,6 +41,7 @@ export default async function ClientsPage() {
           ))}
         </tbody>
       </table>
+      </div>
     </PageFrame>
   );
 }
