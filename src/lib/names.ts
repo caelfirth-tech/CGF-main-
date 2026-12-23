@@ -1,0 +1,100 @@
+export const EXCLUDED_META_ACCOUNT_IDS = new Set(["1384183329435078"]);
+
+export const KNOWN_BLANK_MAPPINGS: Record<string, string[]> = {
+  "north star property care": ["1572025701251632"],
+  "driftwood tree service": ["1842274936825541"],
+  "dunne power": ["276104181416397"],
+  "sawdust tree service": ["1449815230216068"],
+  "newport interior wall systems": ["1439744397969244"],
+};
+
+export const SECONDARY_ACCOUNTS: Record<string, string[]> = {
+  "canadoor systems": ["1018198449372514"],
+  "mariposa building services": ["1073068590486251"],
+  "olive tree exteriors": ["850635937695013"],
+  "marble armour": ["673024890830314"],
+  "murray ralston lawyers": ["1778711576464125"],
+};
+
+export function stripHtml(value: string): string {
+  return value.replace(/<[^>]+>/g, "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function plainText(value: string): string {
+  return stripHtml(value).replace(/\\([\\`*_{}\[\]()#+\-.!$])/g, "$1");
+}
+
+export function normalizeName(value: string): string {
+  return stripHtml(value)
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+const INITIALS_SKIP = new Set(["of", "and", "the", "inc", "ltd", "llc", "co"]);
+
+function initials(normalized: string): string {
+  return normalized
+    .split(" ")
+    .filter((word) => word && !INITIALS_SKIP.has(word))
+    .map((word) => word[0])
+    .join("");
+}
+
+export function matchClientName(text: string | null, clients: string[]): string | null {
+  if (!text) return null;
+  const haystack = ` ${normalizeName(text)} `;
+  const hits = clients.filter((name) => normalizeName(name) && haystack.includes(` ${normalizeName(name)} `));
+  return hits.sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
+/** For labels that are only a client's name, such as a WhatsApp group: also accepts "K7" or "GLTE" when exactly one client fits. */
+export function matchClientLabel(label: string | null, clients: string[]): string | null {
+  const direct = matchClientName(label, clients);
+  if (direct || !label) return direct;
+  const key = normalizeName(label);
+  if (key.length < 2) return null;
+  const byPrefix = clients.filter((name) => normalizeName(name).startsWith(`${key} `));
+  if (byPrefix.length > 0) return byPrefix.length === 1 ? byPrefix[0] : null;
+  const byInitials = key.length >= 3 ? clients.filter((name) => initials(normalizeName(name)) === key) : [];
+  return byInitials.length === 1 ? byInitials[0] : null;
+}
+
+export function slugify(name: string): string {
+  return (
+    normalizeName(name)
+      .replace(/\s+/g, "-")
+      .slice(0, 60) || "client"
+  );
+}
+
+export function numericAccountId(id: string): string {
+  return id.replace(/^act_/, "").trim();
+}
+
+export function extractAccountIds(value: unknown): string[] {
+  if (value == null) return [];
+  const text = Array.isArray(value) ? value.map(String).join(" ") : String(value);
+  const found = [...text.matchAll(/act[_=](\d{6,20})/gi)].map((match) => match[1]);
+  return [...new Set(found)];
+}
+
+export function notionPageId(urlOrId: string | null | undefined): string | null {
+  if (!urlOrId) return null;
+  const hex = urlOrId.replace(/-/g, "").match(/[0-9a-f]{32}/i);
+  return hex ? hex[0].toLowerCase() : null;
+}
+
+export function safeHttpUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
