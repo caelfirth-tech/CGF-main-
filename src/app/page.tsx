@@ -7,6 +7,8 @@ import { getSession } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
 
+const NOT_LOADED = "The client list has not loaded from Notion yet.";
+
 export default async function OverviewPage() {
   const session = await getSession();
   if (!session) {
@@ -17,6 +19,7 @@ export default async function OverviewPage() {
     );
   }
   const overview = await getOverview(session);
+  const loaded = overview.clients.length > 0;
   return (
     <PageFrame path="/">
       <div className="page-head">
@@ -36,7 +39,7 @@ export default async function OverviewPage() {
       <div className="home-grid">
         <section className="card">
           <h2>Needs attention today</h2>
-          {overview.attention.length === 0 ? <p className="note">No DEFCON 1, billing-due, or paused clients.</p> : null}
+          {overview.attention.length === 0 ? <p className="note">{loaded ? "No DEFCON 1, billing-due, or paused clients." : NOT_LOADED}</p> : null}
           <div className="plain-list">
             {overview.attention.map((item) => (
               <div className="plain-row" key={item.slug}>
@@ -53,6 +56,7 @@ export default async function OverviewPage() {
           </div>
         </section>
 
+        <div className="stack">
         <section className="card">
           <h2>Waiting on a reply</h2>
           {overview.waiting.length === 0 ? <p className="note">No WhatsApp threads are marked waiting on us.</p> : null}
@@ -70,7 +74,7 @@ export default async function OverviewPage() {
 
         <section className="card">
           <h2>Renewals coming up</h2>
-          {overview.renewals.length === 0 ? <p className="note">No Client HUB renewal dates in the next 60 days.</p> : null}
+          {overview.renewals.length === 0 ? <p className="note">{loaded ? "No Client HUB renewal dates in the next 60 days." : NOT_LOADED}</p> : null}
           <div className="plain-list">
             {overview.renewals.map((client) => (
               <div className="plain-row" key={client.slug}>
@@ -83,11 +87,13 @@ export default async function OverviewPage() {
             ))}
           </div>
         </section>
+        </div>
       </div>
 
       <section className="section">
         <h2>Clients</h2>
-        <div className="table-scroll">
+        {loaded ? null : <p className="note">{NOT_LOADED}</p>}
+        <div className="table-scroll" hidden={!loaded}>
         <table>
           <thead>
             <tr>

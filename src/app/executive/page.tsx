@@ -31,7 +31,11 @@ export default async function ExecutivePage() {
       <div className="kpi-row">
         <div className="kpi">
           <span className="kicker">Stripe recent charges</span>
-          <b>{finance.stripe?.amount == null ? "—" : money(finance.stripe.amount, "CAD")}</b>
+          {Object.entries(finance.stripe?.totals ?? {}).map(([currency, amount]) => (
+            <b key={currency}>{money(amount, currency)} {currency}</b>
+          ))}
+          {finance.stripe?.totals && Object.keys(finance.stripe.totals).length > 0 ? null : <b>—</b>}
+          <small className="note">Up to the last 500 charges, less refunds</small>
         </div>
         <div className="kpi">
           <span className="kicker">QuickBooks profit</span>

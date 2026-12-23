@@ -1,7 +1,8 @@
 import { sql } from "./db";
 import { addDays, yesterdayInZone } from "./format";
 import { cplHealth } from "./health";
-import { ensureLiveData } from "./seed";
+import { EXCLUDED_META_ACCOUNT_IDS } from "./names";
+import { ensureSeeded } from "./seed";
 import { accountStats } from "./store";
 import { assignTiers, isConsolidated, type TieredAd } from "./tiers";
 import type {
@@ -146,7 +147,7 @@ function mapInsight(row: InsightDb): DailyRow {
 }
 
 export async function ready(): Promise<void> {
-  await ensureLiveData();
+  await ensureSeeded();
 }
 
 export async function getSyncInfo(): Promise<SyncInfo> {
@@ -157,7 +158,7 @@ export async function getSyncInfo(): Promise<SyncInfo> {
     source: string;
     status: string;
     message: string | null;
-  }>("select finished_at, window_end, source, status, message from sync_runs order by started_at desc limit 1");
+  }>("select finished_at, window_end, source, status, message from sync_runs order by finished_at desc nulls last limit 1");
   const row = rows[0];
   const stats = await accountStats();
   const source = row?.source;
@@ -185,7 +186,7 @@ export async function listClients(): Promise<ClientRow[]> {
 export async function listAccounts(): Promise<AccountRow[]> {
   await ready();
   const rows = await sql<AccountDb>("select * from ad_accounts order by name");
-  return rows.map(mapAccount);
+  return rows.map(mapAccount).filter((account) => !EXCLUDED_META_ACCOUNT_IDS.has(account.metaAccountId));
 }
 
 async function loadInsights(grain: string, accountIds: string[], start: string, end: string): Promise<DailyRow[]> {

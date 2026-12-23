@@ -23,8 +23,8 @@ export async function getSourceHealth() {
   const byId = new Map(rows.map((row) => [row.source, row]));
   return listSourceStates().map((source) => ({
     ...source,
-    status: byId.get(source.id)?.status ?? (source.connected ? "pending" : "not_connected"),
-    message: byId.get(source.id)?.message ?? (source.connected ? "Waiting for the next refresh." : `${source.label} is not connected.`),
+    status: source.connected ? byId.get(source.id)?.status ?? "pending" : "not_connected",
+    message: source.connected ? byId.get(source.id)?.message ?? "Waiting for the first update." : `${source.label} is not connected.`,
     lastSuccessAt: byId.get(source.id)?.last_success_at ? new Date(byId.get(source.id)!.last_success_at as string).toISOString() : null,
   }));
 }
@@ -179,7 +179,7 @@ export async function getTickets() {
 
 export async function getExecutiveMoney() {
   await ready();
-  const stripe = await sql<{ value: { count?: number; amount?: number } }>(
+  const stripe = await sql<{ value: { count?: number; totals?: Record<string, number> } }>(
     "select value from executive_finance where key = 'stripe_recent_charges'",
   );
   return {

@@ -1,6 +1,5 @@
-import { sql } from "./db";
-import { CLIENT_HUB_DATABASE_ID, AD_CHECKIN_DATABASE_ID } from "./notion";
-import { normalizeName } from "./names";
+import { insertRows, sql, transaction } from "./db";
+import { matchClientLabel, matchClientName } from "./names";
 import { listSourceStates, type SourceId } from "./sources";
 import { syncNotionLive } from "./store";
 import { syncMeta } from "./meta-sync";
@@ -8,17 +7,51 @@ import { syncMeta } from "./meta-sync";
 export const TASKS_DATABASE_ID = "2e6dc466-5772-8114-9bce-e34e9693e80d";
 export const CONTENT_FLOW_DATABASE_ID = "2e6dc466-5772-813c-90fa-d0de1622a044";
 
-async function mark(source: SourceId, status: string, message: string, connected: boolean) {
+const FETCH_TIMEOUT_MS = 45_000;
+/** The route may run for 300 seconds. Meta stops starting new accounts at this point and the next run continues. */
+const SOFT_DEADLINE_MS = 220_000;
+const LEASE_MS = 310_000;
+const LEASE_KEY = "refresh_lease";
+
+type JobResult = { message: string; status?: "ok" | "issues" | "partial" };
+
+function timeout(): AbortSignal {
+  return AbortSignal.timeout(FETCH_TIMEOUT_MS);
+}
+
+async function eachLimit<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  await Promise.all(
+    Array.from({ length: Math.min(limit, queue.length) }, async () => {
+      for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
+    }),
+  );
+}
+
+async function replaceRows(
+  table: string,
+  columns: Record<string, string>,
+  rows: Record<string, unknown>[],
+  where = "true",
+): Promise<void> {
+  const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
+  await transaction(async (query) => {
+    await query(`delete from ${table} where ${where}`);
+    await insertRows(query, table, columns, unique);
+  });
+}
+
+async function mark(source: SourceId, status: string, message: string) {
   await sql(
     `insert into source_health (source, connected, status, message, last_success_at, updated_at)
-     values ($1,$2,$3,$4, case when $3 = 'ok' then now() else null end, now())
+     values ($1, true, $2, $3, case when $2 in ('ok','issues','partial') then now() else null end, now())
      on conflict (source) do update set
-       connected = excluded.connected,
+       connected = true,
        status = excluded.status,
        message = excluded.message,
-       last_success_at = case when excluded.status = 'ok' then now() else source_health.last_success_at end,
+       last_success_at = coalesce(excluded.last_success_at, source_health.last_success_at),
        updated_at = now()`,
-    [source, connected, status, message],
+    [source, status, message],
   );
 }
 
@@ -36,6 +69,7 @@ async function notionQuery(databaseId: string): Promise<Record<string, unknown>[
       },
       body: JSON.stringify({ start_cursor: cursor, page_size: 100 }),
       cache: "no-store",
+      signal: timeout(),
     });
     const body = (await response.json()) as {
       results?: Record<string, unknown>[];
@@ -66,40 +100,36 @@ function notionSelect(page: Record<string, unknown>, key: string): string | null
   return prop?.status?.name ?? prop?.select?.name ?? prop?.multi_select?.map((item) => item.name).filter(Boolean).join(", ") ?? prop?.people?.map((item) => item.name).filter(Boolean).join(", ") ?? prop?.date?.start ?? null;
 }
 
-async function refreshNotionExtras() {
+async function refreshNotion(): Promise<JobResult> {
+  const hub = await syncNotionLive();
   const tasks = await notionQuery(TASKS_DATABASE_ID);
-  await sql("delete from notion_tasks");
-  for (const page of tasks) {
-    await sql(
-      `insert into notion_tasks (id, title, status, client_name, assignee, due_date, url)
-       values ($1,$2,$3,$4,$5,$6,$7)`,
-      [
-        String(page.id),
-        notionTitle(page, ["Name"]),
-        notionSelect(page, "Status"),
-        notionSelect(page, "Client"),
-        notionSelect(page, "Assigned To"),
-        isoDate(notionSelect(page, "Due Date")),
-        typeof page.url === "string" ? page.url : null,
-      ],
-    );
-  }
+  await replaceRows(
+    "notion_tasks",
+    { id: "text", title: "text", status: "text", client_name: "text", assignee: "text", due_date: "date", url: "text" },
+    tasks.map((page) => ({
+      id: String(page.id),
+      title: notionTitle(page, ["Name"]),
+      status: notionSelect(page, "Status"),
+      client_name: notionSelect(page, "Client"),
+      assignee: notionSelect(page, "Assigned To"),
+      due_date: isoDate(notionSelect(page, "Due Date")),
+      url: typeof page.url === "string" ? page.url : null,
+    })),
+  );
   const flow = await notionQuery(CONTENT_FLOW_DATABASE_ID);
-  await sql("delete from content_flow");
-  for (const page of flow) {
-    await sql(
-      `insert into content_flow (id, title, status, client_name, priority, url)
-       values ($1,$2,$3,$4,$5,$6)`,
-      [
-        String(page.id),
-        notionTitle(page, ["Video Name", "Name"]),
-        notionSelect(page, "Status"),
-        notionSelect(page, "Client"),
-        notionSelect(page, "Priority"),
-        typeof page.url === "string" ? page.url : null,
-      ],
-    );
-  }
+  await replaceRows(
+    "content_flow",
+    { id: "text", title: "text", status: "text", client_name: "text", priority: "text", url: "text" },
+    flow.map((page) => ({
+      id: String(page.id),
+      title: notionTitle(page, ["Video Name", "Name"]),
+      status: notionSelect(page, "Status"),
+      client_name: notionSelect(page, "Client"),
+      priority: notionSelect(page, "Priority"),
+      url: typeof page.url === "string" ? page.url : null,
+    })),
+  );
+  return { message: hub.message, status: hub.checkinsReadable ? "ok" : "issues" };
 }
 
 function isoDate(value: string | null): string | null {
@@ -112,13 +142,7 @@ async function clientNames(): Promise<string[]> {
   return rows.map((row) => row.name);
 }
 
-function matchClientName(text: string | null, clients: string[]): string | null {
-  if (!text) return null;
-  const haystack = normalizeName(text);
-  return clients.find((name) => haystack.includes(normalizeName(name))) ?? null;
-}
-
-async function refreshFathom() {
+async function refreshFathom(): Promise<JobResult> {
   const key = process.env.FATHOM_API_KEY?.trim() ?? "";
   const clients = await clientNames();
   const meetings: Record<string, unknown>[] = [];
@@ -130,6 +154,7 @@ async function refreshFathom() {
     const response = await fetch(url, {
       headers: { "X-Api-Key": key },
       cache: "no-store",
+      signal: timeout(),
     });
     const body = (await response.json()) as {
       items?: Record<string, unknown>[];
@@ -142,33 +167,26 @@ async function refreshFathom() {
     cursor = body.next_cursor ?? undefined;
     if (!cursor) break;
   }
-  await sql("delete from fathom_meetings");
-  for (const meeting of meetings) {
-    const title = String(meeting.title ?? meeting.meeting_title ?? "Meeting");
-    const summary = meeting.default_summary;
-    const summaryText =
-      typeof meeting.summary === "string"
-        ? meeting.summary
-        : summary && typeof summary === "object" && typeof (summary as { markdown_formatted?: unknown }).markdown_formatted === "string"
-          ? (summary as { markdown_formatted: string }).markdown_formatted
-          : null;
-    await sql(
-      `insert into fathom_meetings (id, title, client_name, started_at, summary, url)
-       values ($1,$2,$3,$4,$5,$6)`,
-      [
-        String(meeting.recording_id ?? meeting.id ?? crypto.randomUUID()),
+  await replaceRows(
+    "fathom_meetings",
+    { id: "text", title: "text", client_name: "text", started_at: "timestamptz", summary: "text", url: "text" },
+    meetings.map((meeting) => {
+      const title = String(meeting.title ?? meeting.meeting_title ?? "Meeting");
+      const summary = meeting.default_summary as { markdown_formatted?: unknown } | string | null | undefined;
+      const markdown = summary && typeof summary === "object" ? summary.markdown_formatted : null;
+      const startedAt = [meeting.recording_start_time, meeting.created_at].find((value) => typeof value === "string");
+      const url = [meeting.url, meeting.share_url].find((value) => typeof value === "string");
+      return {
+        id: String(meeting.recording_id ?? meeting.id ?? crypto.randomUUID()),
         title,
-        matchClientName(title, clients),
-        typeof meeting.recording_start_time === "string"
-          ? meeting.recording_start_time
-          : typeof meeting.created_at === "string"
-            ? meeting.created_at
-            : null,
-        summaryText,
-        typeof meeting.url === "string" ? meeting.url : typeof meeting.share_url === "string" ? meeting.share_url : null,
-      ],
-    );
-  }
+        client_name: matchClientName(title, clients),
+        started_at: startedAt ?? null,
+        summary: typeof meeting.summary === "string" ? meeting.summary : typeof markdown === "string" ? markdown : null,
+        url: url ?? null,
+      };
+    }),
+  );
+  return { message: `${meetings.length} recent calls loaded.` };
 }
 
 function clientGroupName(name: string): string | null {
@@ -183,6 +201,7 @@ async function twoChat(path: string): Promise<Record<string, unknown>> {
   const response = await fetch(`https://api.p.2chat.io${path}`, {
     headers: { "X-User-API-Key": key },
     cache: "no-store",
+      signal: timeout(),
   });
   const body = (await response.json()) as Record<string, unknown> & { message?: string; error_message?: string };
   if (!response.ok || body.success === false) {
@@ -191,151 +210,184 @@ async function twoChat(path: string): Promise<Record<string, unknown>> {
   return body;
 }
 
-async function refreshWhatsApp() {
+type WhatsAppMessage = { text: string | null; at: string | null; viaApi: boolean; sender: string; pushname: string };
+
+function whatsAppMessage(raw: Record<string, unknown>): WhatsAppMessage {
+  const payload = (raw.message ?? {}) as { text?: unknown };
+  const participant = (raw.participant ?? {}) as { phone_number?: unknown; pushname?: unknown };
+  return {
+    text: typeof payload.text === "string" ? payload.text.slice(0, 280) : null,
+    at: typeof raw.created_at === "string" ? raw.created_at : null,
+    viaApi: raw.sent_by === "api",
+    sender: String(participant.phone_number ?? "").replace(/\D/g, ""),
+    pushname: String(participant.pushname ?? ""),
+  };
+}
+
+/** Someone who writes in this many different client groups works for CGF. A client is only ever in their own. */
+const STAFF_GROUP_COUNT = 3;
+
+async function refreshWhatsApp(): Promise<JobResult> {
   const clients = await clientNames();
   const numbersBody = await twoChat("/open/whatsapp/get-numbers?status=connected&page_number=0&results_per_page=50");
   const numbers = Array.isArray(numbersBody.numbers) ? (numbersBody.numbers as Record<string, unknown>[]) : [];
-  const staffPhones = new Set(
-    numbers
-      .map((row) => String(row.phone_number ?? "").replace(/\D/g, ""))
-      .filter(Boolean),
-  );
-  staffPhones.add("17052414362");
-  await sql("delete from whatsapp_threads");
-  for (const number of numbers) {
-    const phone = String(number.phone_number ?? "");
-    if (!phone) continue;
-    const groupsBody = await twoChat(`/open/whatsapp/groups/${encodeURIComponent(phone)}`);
-    const groups = Array.isArray(groupsBody.data) ? (groupsBody.data as Record<string, unknown>[]) : [];
-    for (const group of groups) {
-      const groupName = String(group.wa_group_name ?? group.name ?? "");
-      const clientLabel = clientGroupName(groupName);
-      if (!clientLabel) continue;
+  const phones = numbers.map((row) => String(row.phone_number ?? "")).filter(Boolean);
+  const staff = new Set(["17052414362", ...phones.map((phone) => phone.replace(/\D/g, ""))]);
+
+  const groups = new Map<string, { name: string; label: string; messages: WhatsAppMessage[] }>();
+  for (const phone of phones) {
+    const body = await twoChat(`/open/whatsapp/groups/${encodeURIComponent(phone)}`);
+    for (const group of Array.isArray(body.data) ? (body.data as Record<string, unknown>[]) : []) {
+      const name = String(group.wa_group_name ?? group.name ?? "");
+      const label = clientGroupName(name);
       const uuid = String(group.uuid ?? "");
-      if (!uuid) continue;
-      let lastMessage: string | null = null;
-      let lastAt: string | null = null;
-      let waiting = false;
-      try {
-        const messagesBody = await twoChat(`/open/whatsapp/groups/messages/${encodeURIComponent(uuid)}?page_number=0`);
-        const messages = Array.isArray(messagesBody.messages) ? (messagesBody.messages as Record<string, unknown>[]) : [];
-        const latest = messages.find((message) => message.sent_by !== "api") ?? messages[0];
-        if (latest) {
-          const payload = latest.message && typeof latest.message === "object" ? (latest.message as { text?: unknown }) : null;
-          lastMessage = typeof payload?.text === "string" ? payload.text.slice(0, 280) : null;
-          lastAt = typeof latest.created_at === "string" ? latest.created_at : null;
-          const participant = latest.participant && typeof latest.participant === "object" ? (latest.participant as { phone_number?: unknown; pushname?: unknown }) : null;
-          const sender = String(participant?.phone_number ?? "").replace(/\D/g, "");
-          const pushname = String(participant?.pushname ?? "");
-          const fromStaff = latest.sent_by === "api" || staffPhones.has(sender) || /cgf|cael firth/i.test(pushname);
-          waiting = Boolean(latest.sent_by !== "api" && !fromStaff);
-        }
-      } catch {
-        // Keep the group even if its latest messages cannot be read.
-      }
-      await sql(
-        `insert into whatsapp_threads (id, name, client_name, last_message, last_message_at, waiting_on_us)
-         values ($1,$2,$3,$4,$5,$6)`,
-        [uuid, groupName, matchClientName(clientLabel, clients) ?? clientLabel, lastMessage, lastAt, waiting],
-      );
+      if (label && uuid) groups.set(uuid, { name, label, messages: [] });
     }
   }
+
+  let unreadable = 0;
+  await eachLimit([...groups], 5, async ([uuid, group]) => {
+    try {
+      const body = await twoChat(`/open/whatsapp/groups/messages/${encodeURIComponent(uuid)}?page_number=0`);
+      const messages = Array.isArray(body.messages) ? (body.messages as Record<string, unknown>[]) : [];
+      group.messages = messages.map(whatsAppMessage).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+    } catch {
+      unreadable += 1;
+    }
+  });
+
+  const groupsBySender = new Map<string, Set<string>>();
+  for (const [uuid, group] of groups) {
+    for (const message of group.messages) {
+      if (!message.sender) continue;
+      groupsBySender.set(message.sender, (groupsBySender.get(message.sender) ?? new Set()).add(uuid));
+    }
+  }
+  for (const [sender, seen] of groupsBySender) if (seen.size >= STAFF_GROUP_COUNT) staff.add(sender);
+
+  await replaceRows(
+    "whatsapp_threads",
+    { id: "text", name: "text", client_name: "text", last_message: "text", last_message_at: "timestamptz", waiting_on_us: "boolean" },
+    [...groups].map(([uuid, group]) => {
+      const latest = group.messages.find((message) => !message.viaApi) ?? group.messages[0];
+      return {
+        id: uuid,
+        name: group.name,
+        client_name: matchClientLabel(group.label, clients) ?? group.label,
+        last_message: latest?.text ?? null,
+        last_message_at: latest?.at ?? null,
+        waiting_on_us: Boolean(
+          latest && !latest.viaApi && !staff.has(latest.sender) && !/cgf|cael firth/i.test(latest.pushname),
+        ),
+      };
+    }),
+  );
+  return {
+    message: `${groups.size} client groups loaded.${unreadable ? ` Messages could not be read in ${unreadable}.` : ""}`,
+    status: unreadable ? "issues" : "ok",
+  };
 }
 
-async function refreshSlack() {
+async function refreshSlack(): Promise<JobResult> {
   const key = process.env.SLACK_BOT_TOKEN?.trim() ?? "";
   const response = await fetch("https://slack.com/api/conversations.history?channel=C0CFBKJJ030&limit=20", {
     headers: { Authorization: `Bearer ${key}` },
     cache: "no-store",
+      signal: timeout(),
   });
   const body = (await response.json()) as { ok?: boolean; messages?: Record<string, unknown>[]; error?: string };
   if (!body.ok) throw new Error(body.error || "Slack request failed");
-  await sql("delete from slack_posts");
-  for (const message of body.messages ?? []) {
-    await sql(
-      `insert into slack_posts (id, channel, author, text, posted_at) values ($1,$2,$3,$4,to_timestamp($5))`,
-      [
-        String(message.ts ?? crypto.randomUUID()),
-        "6-daily-standup",
-        typeof message.user === "string" ? message.user : null,
-        typeof message.text === "string" ? message.text : null,
-        Number(message.ts ?? 0),
-      ],
-    );
-  }
+  const messages = body.messages ?? [];
+  await replaceRows(
+    "slack_posts",
+    { id: "text", channel: "text", author: "text", text: "text", posted_at: "timestamptz" },
+    messages.map((message) => ({
+      id: String(message.ts ?? crypto.randomUUID()),
+      channel: "6-daily-standup",
+      author: typeof message.user === "string" ? message.user : null,
+      text: typeof message.text === "string" ? message.text : null,
+      posted_at: new Date(Number(message.ts ?? 0) * 1000).toISOString(),
+    })),
+  );
+  return { message: `${messages.length} standup posts loaded.` };
 }
 
-async function refreshStripe() {
+type StripeCharge = {
+  id?: string;
+  amount?: number;
+  amount_captured?: number;
+  amount_refunded?: number;
+  paid?: boolean;
+  created?: number;
+  currency?: string;
+  customer?: string | { name?: string | null; email?: string | null } | null;
+  billing_details?: { name?: string | null; email?: string | null };
+  receipt_email?: string | null;
+};
+
+async function stripeCharges(expandCustomer: boolean): Promise<StripeCharge[]> {
   const key = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
-  const clients = await clientNames();
-  const charges: {
-    id?: string;
-    amount?: number;
-    amount_captured?: number;
-    paid?: boolean;
-    refunded?: boolean;
-    created?: number;
-    currency?: string;
-    customer?: string | null;
-    description?: string | null;
-    billing_details?: { name?: string | null; email?: string | null };
-    receipt_email?: string | null;
-  }[] = [];
+  const charges: StripeCharge[] = [];
   let startingAfter: string | undefined;
   for (let page = 0; page < 5; page += 1) {
     const url = new URL("https://api.stripe.com/v1/charges");
     url.searchParams.set("limit", "100");
+    if (expandCustomer) url.searchParams.append("expand[]", "data.customer");
     if (startingAfter) url.searchParams.set("starting_after", startingAfter);
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${key}` },
       cache: "no-store",
+      signal: timeout(),
     });
-    const body = (await response.json()) as { data?: typeof charges; has_more?: boolean; error?: { message?: string } };
+    // A restricted key may read charges but not customers.
+    if (response.status === 403 && expandCustomer) return stripeCharges(false);
+    const body = (await response.json()) as { data?: StripeCharge[]; has_more?: boolean; error?: { message?: string } };
     if (!response.ok) throw new Error(body.error?.message || `Stripe request failed (${response.status})`);
     const rows = body.data ?? [];
     charges.push(...rows);
     startingAfter = rows.at(-1)?.id;
     if (!body.has_more || !startingAfter) break;
   }
-  const paid = charges.filter((charge) => charge.paid && !charge.refunded && Number(charge.amount_captured ?? charge.amount ?? 0) > 0);
-  const total = paid.reduce((sum, charge) => sum + Number(charge.amount_captured ?? charge.amount ?? 0), 0) / 100;
+  return charges;
+}
+
+async function refreshStripe(): Promise<JobResult> {
+  const names = await clientNames();
+  const slugs = new Map(
+    (await sql<{ name: string; slug: string }>("select name, slug from clients where source = 'notion'")).map((row) => [row.name, row.slug]),
+  );
+  const payments = (await stripeCharges(true)).flatMap((charge) => {
+    const amount = (Number(charge.amount_captured ?? charge.amount ?? 0) - Number(charge.amount_refunded ?? 0)) / 100;
+    if (!charge.paid || amount <= 0) return [];
+    const customer = charge.customer && typeof charge.customer === "object" ? charge.customer : null;
+    const label = customer?.name || charge.billing_details?.name || customer?.email || charge.receipt_email || null;
+    const matched = matchClientLabel(label, names);
+    return [
+      {
+        id: charge.id ?? crypto.randomUUID(),
+        client_name: matched ?? label,
+        client_slug: matched ? slugs.get(matched) ?? null : null,
+        amount,
+        currency: (charge.currency ?? "cad").toUpperCase(),
+        paid_at: new Date((charge.created ?? 0) * 1000).toISOString(),
+        status: "paid",
+      },
+    ];
+  });
+  await replaceRows(
+    "stripe_client_payments",
+    { id: "text", client_name: "text", client_slug: "text", amount: "numeric", currency: "text", paid_at: "timestamptz", status: "text" },
+    payments,
+  );
+  const totals: Record<string, number> = {};
+  for (const payment of payments) totals[payment.currency] = (totals[payment.currency] ?? 0) + payment.amount;
   await sql(
     `insert into executive_finance (key, value, source, updated_at)
      values ('stripe_recent_charges', $1::jsonb, 'stripe', now())
      on conflict (key) do update set value = excluded.value, updated_at = now()`,
-    [JSON.stringify({ count: paid.length, amount: total })],
+    [JSON.stringify({ count: payments.length, totals })],
   );
-
-  const customerNames = new Map<string, string>();
-  await sql("delete from stripe_client_payments");
-  for (const charge of paid) {
-    let clientName = charge.billing_details?.name ?? null;
-    if (charge.customer) {
-      if (!customerNames.has(charge.customer)) {
-        const customerResponse = await fetch(`https://api.stripe.com/v1/customers/${encodeURIComponent(charge.customer)}`, {
-          headers: { Authorization: `Bearer ${key}` },
-          cache: "no-store",
-        });
-        const customer = (await customerResponse.json()) as { name?: string | null; email?: string | null };
-        customerNames.set(charge.customer, customer.name || customer.email || "");
-      }
-      clientName = customerNames.get(charge.customer) || clientName;
-    }
-    const matched = matchClientName(clientName, clients) ?? matchClientName(charge.receipt_email ?? charge.billing_details?.email ?? null, clients);
-    await sql(
-      `insert into stripe_client_payments (id, client_name, client_slug, amount, currency, paid_at, status)
-       values ($1,$2,$3,$4,$5,to_timestamp($6),$7)`,
-      [
-        charge.id ?? crypto.randomUUID(),
-        matched ?? clientName,
-        matched ? (await sql<{ slug: string }>("select slug from clients where name = $1", [matched]))[0]?.slug ?? null : null,
-        Number(charge.amount_captured ?? charge.amount ?? 0) / 100,
-        (charge.currency ?? "cad").toUpperCase(),
-        charge.created ?? 0,
-        "paid",
-      ],
-    );
-  }
+  return { message: "Recent payments loaded." };
 }
 
 async function highlevel(path: string): Promise<Record<string, unknown>> {
@@ -343,13 +395,14 @@ async function highlevel(path: string): Promise<Record<string, unknown>> {
   const response = await fetch(`https://services.leadconnectorhq.com${path}`, {
     headers: { Authorization: `Bearer ${key}`, Version: "2021-07-28", Accept: "application/json" },
     cache: "no-store",
+      signal: timeout(),
   });
   const body = (await response.json()) as Record<string, unknown> & { message?: string; error?: string };
   if (!response.ok) throw new Error(body.message || body.error || `HighLevel request failed (${response.status})`);
   return body;
 }
 
-async function refreshHighLevel() {
+async function refreshHighLevel(): Promise<JobResult> {
   const clients = await clientNames();
   const locations: { id: string; name: string }[] = [];
   let skip = 0;
@@ -366,80 +419,121 @@ async function refreshHighLevel() {
   }
   const start = Date.now() - 7 * 86400000;
   const end = Date.now() + 60 * 86400000;
-  await sql("delete from calendar_events where source = 'highlevel'");
-  for (const location of locations) {
-    if (/cgf media/i.test(location.name)) continue;
-    const calendarsBody = await highlevel(`/calendars/?locationId=${encodeURIComponent(location.id)}`);
-    const calendars = Array.isArray(calendarsBody.calendars) ? (calendarsBody.calendars as Record<string, unknown>[]) : [];
-    for (const calendar of calendars) {
-      const calendarId = String(calendar.id ?? "");
-      if (!calendarId) continue;
-      const eventsBody = await highlevel(
-        `/calendars/events?locationId=${encodeURIComponent(location.id)}&calendarId=${encodeURIComponent(calendarId)}&startTime=${start}&endTime=${end}`,
-      );
-      const events = Array.isArray(eventsBody.events) ? (eventsBody.events as Record<string, unknown>[]) : [];
-      for (const event of events) {
-        if (event.deleted === true) continue;
-        const title = String(event.title ?? "HighLevel meeting");
-        await sql(
-          `insert into calendar_events (id, title, client_name, starts_at, source, url) values ($1,$2,$3,$4,'highlevel',$5)`,
-          [
-            String(event.id ?? crypto.randomUUID()),
-            title,
-            matchClientName(location.name, clients) ?? location.name,
-            typeof event.startTime === "string" ? event.startTime : null,
-            null,
-          ],
+  const events: Record<string, unknown>[] = [];
+  const clientLocations = locations.filter((location) => !/cgf media/i.test(location.name));
+  const failures: string[] = [];
+  await eachLimit(clientLocations, 4, async (location) => {
+    try {
+      const calendarsBody = await highlevel(`/calendars/?locationId=${encodeURIComponent(location.id)}`);
+      for (const calendar of Array.isArray(calendarsBody.calendars) ? (calendarsBody.calendars as Record<string, unknown>[]) : []) {
+        const calendarId = String(calendar.id ?? "");
+        if (!calendarId) continue;
+        const eventsBody = await highlevel(
+          `/calendars/events?locationId=${encodeURIComponent(location.id)}&calendarId=${encodeURIComponent(calendarId)}&startTime=${start}&endTime=${end}`,
         );
+        for (const event of Array.isArray(eventsBody.events) ? (eventsBody.events as Record<string, unknown>[]) : []) {
+          if (event.deleted === true) continue;
+          events.push({
+            id: String(event.id ?? crypto.randomUUID()),
+            title: String(event.title ?? "HighLevel meeting"),
+            client_name: matchClientLabel(location.name, clients) ?? location.name,
+            starts_at: typeof event.startTime === "string" ? event.startTime : null,
+            source: "highlevel",
+          });
+        }
       }
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : "Request failed");
     }
-  }
+  });
+  if (failures.length > 0 && failures.length === clientLocations.length) throw new Error(failures[0]);
+  await replaceRows(
+    "calendar_events",
+    { id: "text", title: "text", client_name: "text", starts_at: "timestamptz", source: "text" },
+    events,
+    "source = 'highlevel'",
+  );
+  return {
+    message: `${events.length} appointments across ${clientLocations.length} client accounts.${failures.length ? ` ${failures.length} accounts could not be read: ${failures[0]}` : ""}`,
+    status: failures.length ? "issues" : "ok",
+  };
 }
 
-export async function refreshAllSources(): Promise<void> {
-  const states = listSourceStates();
-  for (const source of states) {
-    if (!source.connected) {
-      await mark(source.id, "not_connected", `${source.label} is not connected.`, false);
-    }
-  }
+type HealthRow = { source: SourceId; status: string; last_success_at: string | Date | null; updated_at: string | Date };
 
-  if (process.env.META_ACCESS_TOKEN?.trim()) {
+const HOUR_MS = 60 * 60 * 1000;
+
+function isDue(row: HealthRow | undefined): boolean {
+  if (!row) return true;
+  const sinceUpdate = Date.now() - new Date(row.updated_at).getTime();
+  if (row.status === "ok") return sinceUpdate > 20 * HOUR_MS;
+  if (row.status === "error" || row.status === "issues") return sinceUpdate > HOUR_MS;
+  return true;
+}
+
+async function dueSources(): Promise<SourceId[]> {
+  const rows = await sql<HealthRow>("select source, status, last_success_at, updated_at from source_health");
+  const health = new Map(rows.map((row) => [row.source, row]));
+  return listSourceStates()
+    .filter((source) => source.connected && source.id in JOBS && isDue(health.get(source.id)))
+    .map((source) => source.id);
+}
+
+export async function getRefreshState(): Promise<{ running: boolean; due: boolean; updated: string | null }> {
+  const lease = await sql<{ value: string }>("select value from app_meta where key = $1", [LEASE_KEY]);
+  const latest = await sql<{ updated: string | Date | null }>("select max(last_success_at) as updated from source_health");
+  return {
+    running: (lease[0]?.value ?? "") > new Date().toISOString(),
+    due: (await dueSources()).length > 0,
+    updated: latest[0]?.updated ? new Date(latest[0].updated).toISOString() : null,
+  };
+}
+
+const JOBS: Partial<Record<SourceId, (deadline: number, force: boolean) => Promise<JobResult>>> = {
+  notion: refreshNotion,
+  meta: (deadline, force) => syncMeta(force ? "manual" : "cron", deadline),
+  fathom: refreshFathom,
+  whatsapp: refreshWhatsApp,
+  slack: refreshSlack,
+  stripe: refreshStripe,
+  highlevel: refreshHighLevel,
+};
+
+/** Only one run at a time. With `only`, those sources run even if they are not due. */
+export async function runRefresh(only?: SourceId[]): Promise<{ started: boolean; results: Partial<Record<SourceId, JobResult | { message: string; status: "error" }>> }> {
+  const deadline = Date.now() + SOFT_DEADLINE_MS;
+  const claimed = await sql(
+    `insert into app_meta (key, value) values ($1, $2)
+     on conflict (key) do update set value = excluded.value where app_meta.value <= $3
+     returning key`,
+    [LEASE_KEY, new Date(Date.now() + LEASE_MS).toISOString(), new Date().toISOString()],
+  );
+  const results: Awaited<ReturnType<typeof runRefresh>>["results"] = {};
+  if (claimed.length === 0) return { started: false, results };
+
+  const run = async (id: SourceId) => {
+    const job = JOBS[id];
+    if (!job) return;
+    await mark(id, "refreshing", "Updating now.");
     try {
-      const result = await syncMeta("cron");
-      await mark("meta", result.ok ? "ok" : "error", result.message, true);
+      const result = await job(deadline, Boolean(only));
+      results[id] = result;
+      await mark(id, result.status ?? "ok", result.message);
     } catch (error) {
-      await mark("meta", "error", error instanceof Error ? error.message : "Meta sync failed", true);
+      const message = error instanceof Error ? error.message : "Update failed";
+      results[id] = { message, status: "error" };
+      await mark(id, "error", message);
     }
-  }
+  };
 
-  if (process.env.NOTION_TOKEN?.trim()) {
-    try {
-      const notion = await syncNotionLive();
-      await refreshNotionExtras();
-      await mark("notion", "ok", notion.message, true);
-    } catch (error) {
-      await mark("notion", "error", error instanceof Error ? error.message : "Notion sync failed", true);
-    }
+  try {
+    const connected = new Set(listSourceStates().filter((source) => source.connected).map((source) => source.id));
+    const ids = only ? only.filter((id) => connected.has(id)) : await dueSources();
+    // Every other source is matched to clients by name, so Client HUB has to land first.
+    if (ids.includes("notion")) await run("notion");
+    await Promise.all(ids.filter((id) => id !== "notion").map(run));
+  } finally {
+    await sql("delete from app_meta where key = $1", [LEASE_KEY]);
   }
-
-  const jobs: [SourceId, () => Promise<void>][] = [
-    ["fathom", refreshFathom],
-    ["whatsapp", refreshWhatsApp],
-    ["slack", refreshSlack],
-    ["stripe", refreshStripe],
-    ["highlevel", refreshHighLevel],
-  ];
-  for (const [id, job] of jobs) {
-    if (!states.find((source) => source.id === id)?.connected) continue;
-    try {
-      await job();
-      await mark(id, "ok", `${id} refreshed.`, true);
-    } catch (error) {
-      await mark(id, "error", error instanceof Error ? error.message : `${id} refresh failed`, true);
-    }
-  }
-
-  void CLIENT_HUB_DATABASE_ID;
-  void AD_CHECKIN_DATABASE_ID;
+  return { started: true, results };
 }

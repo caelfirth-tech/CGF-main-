@@ -44,6 +44,49 @@ export async function execSql(text: string): Promise<void> {
   await (await cache.dbLocal).exec(text);
 }
 
+export type Query = (text: string, params?: unknown[]) => Promise<unknown>;
+
+export async function transaction(work: (query: Query) => Promise<void>): Promise<void> {
+  await sql("select 1");
+  if (databaseUrl !== "") {
+    const client = await cache.dbPool!.connect();
+    try {
+      await client.query("begin");
+      await work((text, params) => client.query(text, params));
+      await client.query("commit");
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+    return;
+  }
+  const db = await cache.dbLocal!;
+  await db.transaction(async (tx) => {
+    await work((text, params) => tx.query(text, params));
+  });
+}
+
+const INSERT_CHUNK = 2000;
+
+/** `columns` maps column name to its Postgres type. Table and column names must be literals, never user input. */
+export async function insertRows(
+  query: Query,
+  table: string,
+  columns: Record<string, string>,
+  rows: Record<string, unknown>[],
+): Promise<void> {
+  const names = Object.keys(columns).join(", ");
+  const types = Object.entries(columns).map(([name, type]) => `${name} ${type}`).join(", ");
+  for (let start = 0; start < rows.length; start += INSERT_CHUNK) {
+    await query(
+      `insert into ${table} (${names}) select ${names} from jsonb_to_recordset($1::jsonb) as r(${types})`,
+      [JSON.stringify(rows.slice(start, start + INSERT_CHUNK))],
+    );
+  }
+}
+
 async function startLocal(): Promise<PGlite> {
   const db = new PGlite(process.env.NODE_ENV === "production" ? undefined : ".pglite");
   try {

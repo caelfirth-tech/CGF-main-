@@ -1,51 +1,20 @@
 import { sql } from "./db";
-import { refreshAllSources } from "./refresh";
-import { seedFromLocalSnapshots, syncNotionLive, wipeSampleData } from "./store";
+import { seedFromLocalSnapshots, wipeSampleData } from "./store";
 
-const live = globalThis as unknown as { liveDataSync?: Promise<void> };
+const live = globalThis as unknown as { localSeed?: Promise<void> };
 
-export async function seedIfEmpty(): Promise<void> {
-  await wipeSampleData();
-  const accounts = await sql<{ n: string }>("select count(*)::text as n from ad_accounts");
-  const clients = await sql<{ n: string }>("select count(*)::text as n from clients");
-  if (Number(accounts[0]?.n ?? 0) === 0 || Number(clients[0]?.n ?? 0) === 0) {
-    await seedFromLocalSnapshots();
-  } else {
-    await seedFromLocalSnapshots();
-  }
-  if (process.env.NOTION_TOKEN?.trim()) {
-    const notion = await sql<{ value: string }>("select value from app_meta where key = 'notion_live_synced'");
-    if (!notion[0]) {
-      try {
-        await syncNotionLive();
-        await sql(
-          `insert into app_meta (key, value) values ('notion_live_synced', $1)
-           on conflict (key) do update set value = excluded.value`,
-          [new Date().toISOString()],
-        );
-      } catch {
-        // Keep snapshot Notion context if live sync is unavailable.
-      }
-    }
-  }
-}
-
-export async function ensureLiveData(): Promise<void> {
-  live.liveDataSync ??= runLiveData().finally(() => {
-    live.liveDataSync = undefined;
+/** Live sources are pulled by /api/refresh, never here, so a page load never waits on an outside API. */
+export async function ensureSeeded(): Promise<void> {
+  live.localSeed ??= seedOnce().catch((error: unknown) => {
+    live.localSeed = undefined;
+    throw error;
   });
-  await live.liveDataSync;
+  await live.localSeed;
 }
 
-async function runLiveData(): Promise<void> {
-  await seedIfEmpty();
-  const last = await sql<{ value: string }>("select value from app_meta where key = 'sources_refreshed_at'");
-  const lastAt = last[0]?.value ? new Date(last[0].value).getTime() : 0;
-  if (Date.now() - lastAt < 20 * 60 * 60 * 1000) return;
-  await refreshAllSources();
-  await sql(
-    `insert into app_meta (key, value) values ('sources_refreshed_at', $1)
-     on conflict (key) do update set value = excluded.value`,
-    [new Date().toISOString()],
-  );
+async function seedOnce(): Promise<void> {
+  await wipeSampleData();
+  const notion = await sql<{ value: string }>("select value from app_meta where key = 'notion_source'");
+  if (notion[0]?.value === "live") return;
+  await seedFromLocalSnapshots();
 }

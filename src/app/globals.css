@@ -452,6 +452,9 @@ td {
   font-size: 12px;
   background: #eef2f6;
   color: #334155;
+  align-self: center;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .pill.good { background: #e8f7ee; color: var(--good); }
@@ -460,7 +463,8 @@ td {
 
 .home-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
   gap: 14px;
   margin-top: 18px;
 }
@@ -507,6 +511,19 @@ td {
 
 .table-scroll {
   overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+.table-scroll table { margin-top: 0; }
+.table-scroll thead th { padding-top: 12px; }
+
+.table-scroll th:first-child,
+.table-scroll td:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--card);
 }
 
 .table-scroll table {
@@ -530,6 +547,25 @@ td {
   color: #0f2744;
 }
 
+.card-actions a:hover,
+.plain-row a:hover,
+.table-scroll a:hover { text-decoration: underline; }
+
+a:focus-visible,
+button:focus-visible {
+  outline: 2px solid #1d4e89;
+  outline-offset: 2px;
+}
+.sidebar a:focus-visible { outline-color: #d5e2f0; outline-offset: -2px; }
+
+@media (min-width: 801px) and (max-height: 860px) {
+  .sidebar { padding: 12px 14px; }
+  .brand { padding-bottom: 6px; }
+  .nav { gap: 1px; }
+  .nav a { padding: 5px 10px; }
+  .nav-label { margin: 9px 10px 3px; }
+}
+
 th {
   font-size: 12px;
   color: var(--muted);
@@ -547,13 +583,31 @@ th {
   }
   .brand { padding-bottom: 8px; }
   .nav-label { display: none; }
-  .nav {
+  .sidebar {
     flex-direction: row;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
   }
-  .nav a { padding: 7px 9px; font-size: 13px; }
-  .sidebar-user { margin-top: 10px; }
+  .nav-groups {
+    order: 3;
+    display: flex;
+    gap: 3px;
+    width: 100%;
+    overflow-x: auto;
+  }
+  .nav { flex-direction: row; }
+  .nav a { padding: 7px 9px; font-size: 13px; white-space: nowrap; }
+  .sidebar-user { margin: 0; padding: 0 4px 8px; }
+  .sidebar-user small { display: none; }
+  .table-scroll th:first-child,
+  .table-scroll td:first-child {
+    max-width: 38vw;
+    white-space: normal;
+    box-shadow: 6px 0 6px -6px rgba(15, 39, 68, 0.25);
+  }
   .grid, .kpi-row, .charts, .tier-grid, .report-kpis, .notion-grid, .home-grid { grid-template-columns: 1fr; }
+  .kpi-row { grid-template-columns: 1fr 1fr; }
   .main { padding: 18px 14px 36px; }
   .page-head { flex-direction: column; }
 }

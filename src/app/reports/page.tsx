@@ -4,7 +4,6 @@ import { getAgencyBlocks, getQuickView, getReportsPayload } from "@/lib/queries"
 import { getSession } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
 
 export default async function ReportsPage({
   searchParams,

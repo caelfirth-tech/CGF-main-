@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { RefreshStatus } from "@/components/RefreshStatus";
 import type { SessionViewer } from "@/lib/roles";
 
 const GROUPS = [
@@ -67,6 +68,7 @@ export function AppShell({
           <span className="badge">C</span>
           <span>CGF Success OS</span>
         </div>
+        <div className="nav-groups">
         {groups.map((group) => (
           <div key={group.label}>
             <div className="nav-label">{group.label}</div>
@@ -79,6 +81,7 @@ export function AppShell({
             </nav>
           </div>
         ))}
+        </div>
         <div className="sidebar-user">
           <span className="avatar">{initial}</span>
           <span>
@@ -87,7 +90,10 @@ export function AppShell({
           </span>
         </div>
       </aside>
-      <div className="main">{children}</div>
+      <div className="main">
+        {viewer ? <RefreshStatus /> : null}
+        {children}
+      </div>
     </div>
   );
 }

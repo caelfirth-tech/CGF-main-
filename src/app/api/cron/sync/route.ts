@@ -1,5 +1,5 @@
 import { cronAuthorized } from "@/lib/secrets";
-import { refreshAllSources } from "@/lib/refresh";
+import { runRefresh } from "@/lib/refresh";
 import { ready } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +10,6 @@ export async function GET(request: Request) {
     return Response.json({ error: "unauthorized" }, { status: 401, headers: { "cache-control": "private, no-store" } });
   }
   await ready();
-  await refreshAllSources();
-  return Response.json({ ok: true }, { headers: { "cache-control": "private, no-store" } });
+  const { started } = await runRefresh();
+  return Response.json({ ok: true, started }, { headers: { "cache-control": "private, no-store" } });
 }

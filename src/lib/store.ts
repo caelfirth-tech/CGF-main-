@@ -446,9 +446,9 @@ export async function seedFromLocalSnapshots(): Promise<boolean> {
   return true;
 }
 
-export async function syncNotionLive(): Promise<{ ok: boolean; message: string; hub: number; checkins: number }> {
+export async function syncNotionLive(): Promise<{ ok: boolean; message: string; hub: number; checkins: number; checkinsReadable: boolean }> {
   if (!process.env.NOTION_TOKEN?.trim()) {
-    return { ok: false, message: "NOTION_TOKEN is not configured", hub: 0, checkins: 0 };
+    return { ok: false, message: "NOTION_TOKEN is not configured", hub: 0, checkins: 0, checkinsReadable: false };
   }
   const live = await fetchLiveNotion();
   await wipeSampleData();
@@ -468,6 +468,7 @@ export async function syncNotionLive(): Promise<{ ok: boolean; message: string; 
     message: `Synced ${hub} Client HUB rows and ${checkins} ad check-ins.${checkinNote}`,
     hub,
     checkins,
+    checkinsReadable: !live.checkinError,
   };
 }
 

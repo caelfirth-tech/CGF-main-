@@ -32,6 +32,35 @@ export function normalizeName(value: string): string {
     .trim();
 }
 
+const INITIALS_SKIP = new Set(["of", "and", "the", "inc", "ltd", "llc", "co"]);
+
+function initials(normalized: string): string {
+  return normalized
+    .split(" ")
+    .filter((word) => word && !INITIALS_SKIP.has(word))
+    .map((word) => word[0])
+    .join("");
+}
+
+export function matchClientName(text: string | null, clients: string[]): string | null {
+  if (!text) return null;
+  const haystack = ` ${normalizeName(text)} `;
+  const hits = clients.filter((name) => normalizeName(name) && haystack.includes(` ${normalizeName(name)} `));
+  return hits.sort((a, b) => b.length - a.length)[0] ?? null;
+}
+
+/** For labels that are only a client's name, such as a WhatsApp group: also accepts "K7" or "GLTE" when exactly one client fits. */
+export function matchClientLabel(label: string | null, clients: string[]): string | null {
+  const direct = matchClientName(label, clients);
+  if (direct || !label) return direct;
+  const key = normalizeName(label);
+  if (key.length < 2) return null;
+  const byPrefix = clients.filter((name) => normalizeName(name).startsWith(`${key} `));
+  if (byPrefix.length > 0) return byPrefix.length === 1 ? byPrefix[0] : null;
+  const byInitials = key.length >= 3 ? clients.filter((name) => initials(normalizeName(name)) === key) : [];
+  return byInitials.length === 1 ? byInitials[0] : null;
+}
+
 export function slugify(name: string): string {
   return (
     normalizeName(name)

@@ -1,5 +1,6 @@
 import { requireIdentity } from "../../../../../cursor/identity";
 import { sql } from "@/lib/db";
+import { EXCLUDED_META_ACCOUNT_IDS } from "@/lib/names";
 import { ready } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +11,9 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const { id } = await context.params;
   if (!/^acc_[A-Za-z0-9_]+$/.test(id)) {
     return Response.json({ error: "invalid account" }, { status: 400 });
+  }
+  if (EXCLUDED_META_ACCOUNT_IDS.has(id.slice("acc_".length))) {
+    return Response.json({ error: "not found" }, { status: 404 });
   }
   const body = (await request.json()) as {
     shownAs?: string;

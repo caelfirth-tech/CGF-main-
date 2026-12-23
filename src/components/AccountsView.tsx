@@ -64,6 +64,7 @@ export function AccountsView({ clients, accounts }: { clients: ClientRow[]; acco
 
       <section className="section">
         <h2>Ad accounts</h2>
+        <div className="table-scroll">
         <table>
           <thead>
             <tr>
@@ -81,6 +82,7 @@ export function AccountsView({ clients, accounts }: { clients: ClientRow[]; acco
             ))}
           </tbody>
         </table>
+        </div>
       </section>
     </>
   );
