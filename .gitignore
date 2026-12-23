@@ -36,6 +36,13 @@ yarn-error.log*
 # local database
 .pglite/
 
+# real client snapshots stay out of the public repo
+.snapshots/
+uploads/
+**/notion_client_hub*.json
+**/notion_ad_checkin_tracker*.json
+**/meta_ad_accounts*.json
+
 # vercel
 .vercel
 

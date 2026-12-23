@@ -4,7 +4,7 @@ import { ready } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-const STAGES = new Set(["Program", "System Management", "Pending", "Closed", "On hold"]);
+const STAGES = new Set(["Kick Off", "First Term", "Renewed", "Paused", "Churned", "Unmatched"]);
 
 export async function PATCH(request: Request, context: { params: Promise<{ slug: string }> }) {
   const identity = await requireIdentity(request);

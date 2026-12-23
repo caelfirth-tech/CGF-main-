@@ -1,7 +1,8 @@
-export type Stage = "Program" | "System Management" | "Pending" | "Closed" | "On hold";
+export type Stage = "Kick Off" | "First Term" | "Renewed" | "Paused" | "Churned" | string;
 export type Health = "good" | "warn" | "bad" | "idle";
 export type Tier = "Driver" | "Primary signal" | "Secondary signal";
 export type ShownAs = "auto" | "manual" | "hidden";
+export type Lifecycle = "active" | "onboarding" | "paused" | "churned" | "unmatched";
 
 export type WindowKey = "max" | "30d" | "14d" | "7d" | "yesterday";
 
@@ -29,6 +30,23 @@ export type ClientRow = {
   cplTargetLow: number;
   cplTargetHigh: number;
   amberCpl: number;
+  lifecycle: Lifecycle;
+  hubStatus: string | null;
+  defcon: string | null;
+  trade: string | null;
+  offer: string | null;
+  serviceArea: string | null;
+  adSpendDay: string | null;
+  adPerformance: string | null;
+  cashCollected: number | null;
+  billingStatus: string | null;
+  notionUrl: string | null;
+  statSheetUrl: string | null;
+  metaTrackerUrl: string | null;
+  checkinNotes: string | null;
+  checkinAt: string | null;
+  checkinStatus: string | null;
+  clientCode: string | null;
 };
 
 export type AccountRow = {
@@ -79,8 +97,12 @@ export type DailyRow = {
 export type SyncInfo = {
   lastSyncedAt: string | null;
   windowEnd: string | null;
-  source: "sample" | "meta" | null;
+  source: "meta" | "notion" | "snapshot" | "ingest" | null;
   status: string | null;
   message: string | null;
   tokenConfigured: boolean;
+  notionConfigured: boolean;
+  accountCount: number;
+  matchedCount: number;
+  metaConnected: boolean;
 };

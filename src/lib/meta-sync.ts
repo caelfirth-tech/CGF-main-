@@ -1,7 +1,8 @@
 import { sql } from "./db";
 import { addDays, yesterdayInZone } from "./format";
 import { parseLeadActions } from "./leads";
-import { seedSampleData } from "./seed";
+import { EXCLUDED_META_ACCOUNT_IDS, numericAccountId } from "./names";
+import { applyMetaAccounts, rematchAccounts, syncNotionLive } from "./store";
 
 const GRAPH = "https://graph.facebook.com/v22.0";
 
@@ -72,73 +73,57 @@ async function graphGet<T>(path: string, params: Record<string, string>): Promis
   return out;
 }
 
-function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 60) || "client";
-}
-
-function numericAccountId(id: string): string {
-  return id.replace(/^act_/, "");
-}
-
-export async function syncMeta(trigger: "manual" | "cron" | "sample"): Promise<{
+export async function syncMeta(trigger: "manual" | "cron"): Promise<{
   ok: boolean;
-  source: "sample" | "meta";
+  source: "meta";
   message: string;
   accountsSynced: number;
 }> {
+  if (!token()) {
+    return {
+      ok: false,
+      source: "meta",
+      message: "Meta is not connected. Add META_ACCESS_TOKEN or ingest a real Meta snapshot.",
+      accountsSynced: 0,
+    };
+  }
+
   const running = await sql<{ id: string }>(
     "select id from sync_runs where status = 'running' and started_at > now() - interval '20 minutes' limit 1",
   );
   if (running.length > 0) {
-    return { ok: false, source: token() ? "meta" : "sample", message: "A sync is already running.", accountsSynced: 0 };
+    return { ok: false, source: "meta", message: "A sync is already running.", accountsSynced: 0 };
   }
 
   const runId = `sync_${Date.now()}`;
-  await sql(
-    `insert into sync_runs (id, status, source, message) values ($1, 'running', $2, $3)`,
-    [runId, token() ? "meta" : "sample", trigger],
-  );
+  await sql(`insert into sync_runs (id, status, source, message) values ($1, 'running', 'meta', $2)`, [runId, trigger]);
 
   try {
-    if (!token()) {
-      await seedSampleData();
-      await sql(
-        `update sync_runs set status = 'ok', finished_at = now(), source = 'sample', accounts_synced = $2,
-         window_end = $3, message = $4 where id = $1`,
-        [
-          runId,
-          0,
-          yesterdayInZone("America/Toronto"),
-          "Sample data refreshed. Add META_ACCESS_TOKEN to sync live Meta accounts.",
-        ],
-      );
-      return {
-        ok: true,
-        source: "sample",
-        message: "Sample data refreshed. Add META_ACCESS_TOKEN to sync live Meta accounts.",
-        accountsSynced: 0,
-      };
-    }
-
     const accounts = await graphGet<MetaAccount>("/me/adaccounts", {
       fields: "id,account_id,name,currency,timezone_name,account_status",
       limit: "100",
     });
+    const visible = accounts.filter((account) => !EXCLUDED_META_ACCOUNT_IDS.has(numericAccountId(account.account_id || account.id)));
+    await applyMetaAccounts(visible);
 
     let synced = 0;
     let latestWindow = yesterdayInZone("America/Toronto");
-    for (const account of accounts) {
+    for (const account of visible) {
       const metaId = numericAccountId(account.account_id || account.id);
       const timezone = account.timezone_name || "America/Toronto";
       const windowEnd = yesterdayInZone(timezone);
       if (windowEnd > latestWindow) latestWindow = windowEnd;
-      await upsertAccount(account, metaId, timezone);
       await syncAccount(metaId, windowEnd);
       synced += 1;
+    }
+    await rematchAccounts();
+
+    if (process.env.NOTION_TOKEN?.trim()) {
+      try {
+        await syncNotionLive();
+      } catch {
+        // Meta numbers can land even if Notion is unavailable.
+      }
     }
 
     await sql(`insert into app_meta (key, value) values ('data_source', 'meta') on conflict (key) do update set value = excluded.value`);
@@ -156,47 +141,8 @@ export async function syncMeta(trigger: "manual" | "cron" | "sample"): Promise<{
   } catch (error) {
     const message = error instanceof Error ? error.message : "Sync failed";
     await sql(`update sync_runs set status = 'error', finished_at = now(), message = $2 where id = $1`, [runId, message]);
-    return { ok: false, source: token() ? "meta" : "sample", message, accountsSynced: 0 };
+    return { ok: false, source: "meta", message, accountsSynced: 0 };
   }
-}
-
-async function upsertAccount(account: MetaAccount, metaId: string, timezone: string) {
-  const name = account.name?.trim() || `Ad account ${metaId}`;
-  const existing = await sql<{ id: string; client_id: string | null }>(
-    "select id, client_id from ad_accounts where meta_account_id = $1",
-    [metaId],
-  );
-  let clientId = existing[0]?.client_id ?? null;
-  if (!clientId) {
-    const slugBase = slugify(name);
-    const found = await sql<{ id: string }>("select id from clients where slug = $1 or lower(name) = lower($2) limit 1", [
-      slugBase,
-      name,
-    ]);
-    if (found[0]) {
-      clientId = found[0].id;
-    } else {
-      clientId = `cli_${slugBase}`;
-      await sql(
-        `insert into clients (id, slug, name, stage, cpl_target_low, cpl_target_high, amber_cpl)
-         values ($1,$2,$3,'Program',50,70,85)
-         on conflict (id) do nothing`,
-        [clientId, slugBase, name],
-      );
-    }
-  }
-  if (existing[0]) {
-    await sql(
-      `update ad_accounts set name = $2, currency = $3, timezone = $4 where meta_account_id = $1`,
-      [metaId, name, account.currency || "CAD", timezone],
-    );
-    return;
-  }
-  await sql(
-    `insert into ad_accounts (id, client_id, meta_account_id, name, currency, timezone, shown_as, hidden)
-     values ($1,$2,$3,$4,$5,$6,'auto',false)`,
-    [`acc_${metaId}`, clientId, metaId, name, account.currency || "CAD", timezone],
-  );
 }
 
 async function syncAccount(metaId: string, windowEnd: string) {

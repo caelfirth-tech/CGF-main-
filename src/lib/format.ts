@@ -1,5 +1,16 @@
 export type Currency = "CAD" | "USD" | string;
 
+const ZONE_ALIASES: Record<string, string> = {
+  EST: "America/Toronto",
+  EDT: "America/Toronto",
+  "Canada/Eastern": "America/Toronto",
+  "US/Central": "America/Chicago",
+  CST: "America/Chicago",
+  CDT: "America/Chicago",
+  PST: "America/Los_Angeles",
+  PDT: "America/Los_Angeles",
+};
+
 export function money(amount: number, currency: Currency, digits = 0): string {
   const formatted = amount.toLocaleString("en-US", {
     minimumFractionDigits: digits,
@@ -71,14 +82,23 @@ export function daysBetween(start: string, end: string): string[] {
   return out;
 }
 
+export function resolveTimeZone(timeZone: string): string {
+  return ZONE_ALIASES[timeZone] ?? timeZone;
+}
+
 export function yesterdayInZone(timeZone: string, now = new Date()): string {
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
-  return addDays(today, -1);
+  const zone = resolveTimeZone(timeZone || "America/Toronto");
+  try {
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+    return addDays(today, -1);
+  } catch {
+    return yesterdayInZone("America/Toronto", now);
+  }
 }
 
 export function monthKey(iso: string): string {

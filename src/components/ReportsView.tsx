@@ -7,6 +7,7 @@ import { CplBars, SpendLeadsChart } from "@/components/Charts";
 import { adsManagerUrl, cplLabel, money, pct, stamp } from "@/lib/format";
 import type { AgencyBlock, ClientCard, QuickView, ReportsPayload } from "@/lib/queries";
 import { SyncButton } from "@/components/SyncButton";
+import { NotionContext } from "@/components/NotionContext";
 
 export function ReportsView({
   payload,
@@ -62,9 +63,17 @@ export function ReportsView({
         </div>
       </div>
 
-      {payload.sync.source !== "meta" ? (
+      {!payload.sync.metaConnected ? (
         <div className="banner">
-          Showing sample data for CGF Media clients. Add META_ACCESS_TOKEN, then use Sync Meta for live account numbers.
+          Meta is not connected. Add META_ACCESS_TOKEN or ingest a real Meta snapshot. Sample clients are not used.
+        </div>
+      ) : payload.sync.source !== "meta" ? (
+        <div className="banner">
+          Showing {payload.sync.accountCount} real Meta ad accounts
+          {payload.sync.matchedCount ? ` · ${payload.sync.matchedCount} matched to Notion Client HUB` : ""}.
+          {payload.sync.tokenConfigured
+            ? " Use Sync Meta to refresh live spend."
+            : " Live spend sync needs META_ACCESS_TOKEN on the published app."}
         </div>
       ) : null}
 
@@ -73,6 +82,11 @@ export function ReportsView({
           <ClientCardView key={card.client.slug} card={card} />
         ))}
       </div>
+
+      <LifecycleSection title="Onboarding" cards={payload.onboarding} />
+      <LifecycleSection title="Paused" cards={payload.paused} />
+      <LifecycleSection title="Churned" cards={payload.churned} />
+      <LifecycleSection title="Unmatched Meta accounts" cards={payload.unmatched} />
 
       <section className="section">
         <h2>No spend in 30 days</h2>
@@ -125,6 +139,20 @@ export function ReportsView({
   );
 }
 
+function LifecycleSection({ title, cards }: { title: string; cards: ClientCard[] }) {
+  if (cards.length === 0) return null;
+  return (
+    <section className="section">
+      <h2>{title}</h2>
+      <div className="grid">
+        {cards.map((card) => (
+          <ClientCardView key={card.client.slug} card={card} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function ClientCardView({ card }: { card: ClientCard }) {
   const currency = card.currency;
   return (
@@ -134,7 +162,9 @@ function ClientCardView({ card }: { card: ClientCard }) {
           <h2>{card.client.name}</h2>
           <div className="meta">
             Target ${card.client.cplTargetLow} to ${card.client.cplTargetHigh} CPL · {card.client.stage}
+            {card.client.hubStatus ? ` · ${card.client.hubStatus}` : ""}
           </div>
+          <NotionContext client={card.client} compact />
         </div>
         <div className={`cpl ${card.health}`}>
           {card.windows["7d"].leads > 0

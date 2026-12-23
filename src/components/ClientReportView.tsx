@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { MonthChart, SpendLeadsChart, TrendChart } from "@/components/Charts";
 import { adsManagerUrl, cplLabel, money, pct, shortDateYear } from "@/lib/format";
 import type { ClientReport } from "@/lib/queries";
+import { NotionContext } from "@/components/NotionContext";
 
 export function ClientReportView({ report }: { report: ClientReport }) {
   const router = useRouter();
@@ -37,6 +38,7 @@ export function ClientReportView({ report }: { report: ClientReport }) {
           <div className="kicker">Client report</div>
           <h1>{report.client.name}</h1>
           <p className="meta">{report.client.stage}</p>
+          <NotionContext client={report.client} />
           <div className="form-row" style={{ marginTop: 10 }}>
             <span className="note">CPL target</span>
             <input className="input" value={target} onChange={(event) => setTarget(event.target.value)} style={{ width: 90 }} />

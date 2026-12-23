@@ -448,6 +448,22 @@ td {
   align-items: center;
 }
 
+.notion-context {
+  margin-top: 10px;
+}
+
+.notion-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.notion-context.compact .note {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 @media (max-width: 1100px) {
   .grid, .kpi-row, .charts, .tier-grid, .report-kpis { grid-template-columns: 1fr 1fr; }
 }

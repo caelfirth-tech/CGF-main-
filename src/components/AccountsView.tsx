@@ -106,7 +106,7 @@ function ClientEditor({
       </div>
       <div className="form-row">
         <select className="select" value={stage} onChange={(event) => setStage(event.target.value)}>
-          {["Program", "System Management", "Pending", "Closed", "On hold"].map((value) => (
+          {["Kick Off", "First Term", "Renewed", "Paused", "Churned"].map((value) => (
             <option key={value}>{value}</option>
           ))}
         </select>

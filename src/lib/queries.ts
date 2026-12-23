@@ -2,12 +2,14 @@ import { sql } from "./db";
 import { addDays, yesterdayInZone } from "./format";
 import { cplHealth } from "./health";
 import { seedIfEmpty } from "./seed";
+import { accountStats } from "./store";
 import { assignTiers, isConsolidated, type TieredAd } from "./tiers";
 import type {
   AccountRow,
   ClientRow,
   DailyRow,
   Health,
+  Lifecycle,
   SyncInfo,
   WindowKey,
   WindowMetrics,
@@ -21,6 +23,23 @@ type ClientDb = {
   cpl_target_low: string | number;
   cpl_target_high: string | number;
   amber_cpl: string | number;
+  lifecycle: string | null;
+  hub_status: string | null;
+  defcon: string | null;
+  trade: string | null;
+  offer: string | null;
+  service_area: string | null;
+  ad_spend_day: string | null;
+  ad_performance: string | null;
+  cash_collected: string | number | null;
+  billing_status: string | null;
+  notion_url: string | null;
+  stat_sheet_url: string | null;
+  meta_tracker_url: string | null;
+  checkin_notes: string | null;
+  checkin_at: string | Date | null;
+  checkin_status: string | null;
+  client_code: string | null;
 };
 
 type AccountDb = {
@@ -59,6 +78,13 @@ function isoDate(value: string | Date): string {
   return String(value).slice(0, 10);
 }
 
+function asLifecycle(value: string | null | undefined): Lifecycle {
+  if (value === "active" || value === "onboarding" || value === "paused" || value === "churned" || value === "unmatched") {
+    return value;
+  }
+  return "unmatched";
+}
+
 function mapClient(row: ClientDb): ClientRow {
   return {
     id: row.id,
@@ -68,6 +94,23 @@ function mapClient(row: ClientDb): ClientRow {
     cplTargetLow: num(row.cpl_target_low),
     cplTargetHigh: num(row.cpl_target_high),
     amberCpl: num(row.amber_cpl),
+    lifecycle: asLifecycle(row.lifecycle),
+    hubStatus: row.hub_status,
+    defcon: row.defcon,
+    trade: row.trade,
+    offer: row.offer,
+    serviceArea: row.service_area,
+    adSpendDay: row.ad_spend_day,
+    adPerformance: row.ad_performance,
+    cashCollected: row.cash_collected == null ? null : num(row.cash_collected),
+    billingStatus: row.billing_status,
+    notionUrl: row.notion_url,
+    statSheetUrl: row.stat_sheet_url,
+    metaTrackerUrl: row.meta_tracker_url,
+    checkinNotes: row.checkin_notes,
+    checkinAt: row.checkin_at ? isoDate(row.checkin_at) : null,
+    checkinStatus: row.checkin_status,
+    clientCode: row.client_code,
   };
 }
 
@@ -116,13 +159,20 @@ export async function getSyncInfo(): Promise<SyncInfo> {
     message: string | null;
   }>("select finished_at, window_end, source, status, message from sync_runs order by started_at desc limit 1");
   const row = rows[0];
+  const stats = await accountStats();
+  const source = row?.source;
   return {
     lastSyncedAt: row?.finished_at ? new Date(row.finished_at).toISOString() : null,
     windowEnd: row?.window_end ? isoDate(row.window_end) : yesterdayInZone("America/Toronto"),
-    source: row?.source === "meta" ? "meta" : row?.source === "sample" ? "sample" : null,
+    source:
+      source === "meta" || source === "notion" || source === "snapshot" || source === "ingest" ? source : stats.accountCount > 0 ? "snapshot" : null,
     status: row?.status ?? null,
     message: row?.message ?? null,
     tokenConfigured: Boolean(process.env.META_ACCESS_TOKEN?.trim()),
+    notionConfigured: Boolean(process.env.NOTION_TOKEN?.trim()),
+    accountCount: stats.accountCount,
+    matchedCount: stats.matchedCount,
+    metaConnected: stats.accountCount > 0,
   };
 }
 
@@ -213,6 +263,10 @@ export type ClientCard = {
 export type ReportsPayload = {
   sync: SyncInfo;
   cards: ClientCard[];
+  onboarding: ClientCard[];
+  paused: ClientCard[];
+  churned: ClientCard[];
+  unmatched: ClientCard[];
   noSpend: {
     client: ClientRow;
     reason: string;
@@ -225,15 +279,21 @@ export type ReportsPayload = {
 export async function getReportsPayload(): Promise<ReportsPayload> {
   await ready();
   const [clients, accounts, sync] = await Promise.all([listClients(), listAccounts(), getSyncInfo()]);
-  const visibleAccounts = accounts.filter((account) => !account.hidden && account.shownAs !== "hidden");
+  const visibleAccounts = accounts.filter(
+    (account) => !account.hidden && account.shownAs !== "hidden" && account.metaAccountId !== "1384183329435078",
+  );
   const cards: ClientCard[] = [];
+  const onboarding: ClientCard[] = [];
+  const paused: ClientCard[] = [];
+  const churned: ClientCard[] = [];
+  const unmatched: ClientCard[] = [];
   const noSpend: ReportsPayload["noSpend"] = [];
   const noAccount: ClientRow[] = [];
 
   for (const client of clients) {
     const clientAccounts = visibleAccounts.filter((account) => account.clientId === client.id);
     if (clientAccounts.length === 0) {
-      noAccount.push(client);
+      if (client.lifecycle !== "unmatched") noAccount.push(client);
       continue;
     }
     const windowEnd = clientAccounts
@@ -260,28 +320,7 @@ export async function getReportsPayload(): Promise<ReportsPayload> {
       "14d": metricsFor("14d", "14 days", bounds["14d"].start, bounds["14d"].end, accountDays),
       "7d": metricsFor("7d", "7 days", bounds["7d"].start, bounds["7d"].end, accountDays),
     };
-    const spend30 = windows["30d"].spend + pausedSpend30;
-    if (spend30 <= 0) {
-      const hasActive = campaigns.some((c) => c.status === "ACTIVE");
-      noSpend.push({
-        client,
-        reason: hasActive ? "active campaigns, $0 spend" : "no active campaigns",
-        accounts: clientAccounts,
-      });
-      continue;
-    }
-    if (windows["30d"].spend <= 0 && pausedSpend30 > 0) {
-      // still show if there is recent paused spend? Screenshot cards are spending clients.
-    }
-    if (windows["7d"].spend <= 0 && windows["30d"].spend <= 0) {
-      noSpend.push({
-        client,
-        reason: campaigns.some((c) => c.status === "ACTIVE") ? "active campaigns, $0 spend" : "no active campaigns",
-        accounts: clientAccounts,
-      });
-      continue;
-    }
-    cards.push({
+    const card: ClientCard = {
       client,
       accounts: clientAccounts,
       currency: clientAccounts[0].currency,
@@ -290,13 +329,35 @@ export async function getReportsPayload(): Promise<ReportsPayload> {
       windows,
       pausedSpend30,
       spend7: windows["7d"].spend,
-    });
+    };
+    if (windows["30d"].spend <= 0 && pausedSpend30 <= 0) {
+      const hasActive = campaigns.some((c) => c.status === "ACTIVE");
+      noSpend.push({
+        client,
+        reason: hasActive ? "active campaigns, $0 spend" : "waiting on Meta spend sync",
+        accounts: clientAccounts,
+      });
+    }
+    if (client.lifecycle === "onboarding") onboarding.push(card);
+    else if (client.lifecycle === "paused") paused.push(card);
+    else if (client.lifecycle === "churned") churned.push(card);
+    else if (client.lifecycle === "unmatched") unmatched.push(card);
+    else cards.push(card);
   }
 
-  cards.sort((a, b) => b.spend7 - a.spend7);
+  const bySpend = (a: ClientCard, b: ClientCard) => b.spend7 - a.spend7 || a.client.name.localeCompare(b.client.name);
+  cards.sort(bySpend);
+  onboarding.sort(bySpend);
+  paused.sort(bySpend);
+  churned.sort(bySpend);
+  unmatched.sort(bySpend);
   return {
     sync,
     cards,
+    onboarding,
+    paused,
+    churned,
+    unmatched,
     noSpend,
     noAccount,
     jump: clients.map((client) => ({ slug: client.slug, name: client.name })),
@@ -502,7 +563,11 @@ export async function getClientReport(slug: string): Promise<ClientReport | null
   const client = clients.find((row) => row.slug === slug);
   if (!client) return null;
   const accounts = (await listAccounts()).filter(
-    (account) => account.clientId === client.id && !account.hidden && account.shownAs !== "hidden",
+    (account) =>
+      account.clientId === client.id &&
+      !account.hidden &&
+      account.shownAs !== "hidden" &&
+      account.metaAccountId !== "1384183329435078",
   );
   if (accounts.length === 0) {
     return {

@@ -1,27 +1,29 @@
-import { timingSafeEqual } from "node:crypto";
+import { cronAuthorized } from "@/lib/secrets";
 import { syncMeta } from "@/lib/meta-sync";
+import { syncNotionLive } from "@/lib/store";
 import { ready } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-function authorized(request: Request): boolean {
-  const secret = process.env.CRON_SECRET?.trim() ?? "";
-  if (!secret) return false;
-  const header = request.headers.get("authorization") ?? "";
-  const expected = `Bearer ${secret}`;
-  const a = Buffer.from(header);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 export async function GET(request: Request) {
-  if (!authorized(request)) {
+  if (!cronAuthorized(request)) {
     return Response.json({ error: "unauthorized" }, { status: 401, headers: { "cache-control": "private, no-store" } });
   }
   await ready();
-  const result = await syncMeta("cron");
-  return Response.json(result, {
-    status: result.ok ? 200 : 500,
-    headers: { "cache-control": "private, no-store" },
-  });
+  const meta = await syncMeta("cron");
+  let notion: { ok: boolean; message: string } | null = null;
+  if (process.env.NOTION_TOKEN?.trim()) {
+    try {
+      notion = await syncNotionLive();
+    } catch (error) {
+      notion = { ok: false, message: error instanceof Error ? error.message : "Notion sync failed" };
+    }
+  }
+  return Response.json(
+    { meta, notion },
+    {
+      status: meta.ok ? 200 : 500,
+      headers: { "cache-control": "private, no-store" },
+    },
+  );
 }
