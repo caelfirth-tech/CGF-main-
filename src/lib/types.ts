@@ -47,6 +47,7 @@ export type ClientRow = {
   checkinAt: string | null;
   checkinStatus: string | null;
   clientCode: string | null;
+  launchDate: string | null;
 };
 
 export type AccountRow = {

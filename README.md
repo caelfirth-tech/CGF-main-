@@ -31,7 +31,9 @@ The app never falls back to sample clients. Every listed ad account comes from M
 
 ### Updates
 
-Pages only read the database. When someone opens the app, the browser asks `/api/refresh` whether any source is due (20 hours after a success, 1 hour after an error) and starts the update in the background. One update runs at a time. Meta is saved account by account, so an update that is cut off continues with the accounts that are left. "Sync Meta" on the ad report updates Meta and Notion right away.
+Pages only read the database. Sources are due after the latest Toronto slot: about 7:00 AM, 12:00 PM, and 5:00 PM. When a signed-in person opens the app and the last success is older than that slot, the browser starts the update in the background. One update runs at a time. Meta is saved account by account, so an update that is cut off continues with the accounts that are left. "Sync Meta" on the ad report updates Meta and Notion right away.
+
+The published app is team-only, so an outside cron cannot open `/api/cron/sync`. A timer inside the server tries the same three slots while the process is awake. If the server is asleep, the next signed-in visit catches up.
 
 `POST /api/ingest` lets an outside sync push the same data with `Authorization: Bearer <CGF_REPORTS_INGEST_SECRET>`.
 

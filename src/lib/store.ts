@@ -4,6 +4,7 @@ import { sql } from "./db";
 import { lifecycleFromHub } from "./lifecycle";
 import {
   EXCLUDED_META_ACCOUNT_IDS,
+  HIDDEN_META_ACCOUNT_IDS,
   KNOWN_BLANK_MAPPINGS,
   SECONDARY_ACCOUNTS,
   extractAccountIds,
@@ -93,9 +94,11 @@ export async function applyHubRecords(records: HubRecord[]): Promise<number> {
       `insert into clients (
          id, slug, name, stage, lifecycle, hub_status, notion_page_id, notion_url, client_code,
          defcon, trade, offer, service_area, ad_spend_day, ad_performance, cash_collected, billing_status,
-         stat_sheet_url, launch_date, end_date, churn_reason, contract_label, csm_name, drive_url, source
+         stat_sheet_url, launch_date, end_date, churn_reason, contract_label, csm_name, drive_url, source,
+         renewal_date, retainer, upsell_amount, upgraded, responsiveness, billing_date
        ) values (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'notion'
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'notion',
+         $25,$26,$27,$28,$29,$30
        )
        on conflict (id) do update set
          name = excluded.name,
@@ -120,6 +123,12 @@ export async function applyHubRecords(records: HubRecord[]): Promise<number> {
          contract_label = excluded.contract_label,
          csm_name = excluded.csm_name,
          drive_url = excluded.drive_url,
+         renewal_date = excluded.renewal_date,
+         retainer = excluded.retainer,
+         upsell_amount = excluded.upsell_amount,
+         upgraded = excluded.upgraded,
+         responsiveness = excluded.responsiveness,
+         billing_date = excluded.billing_date,
          source = 'notion'`,
       [
         id,
@@ -146,6 +155,12 @@ export async function applyHubRecords(records: HubRecord[]): Promise<number> {
         record.contractLabel,
         record.csmName,
         record.driveUrl,
+        record.renewalDate,
+        record.retainer,
+        record.upsellAmount,
+        record.upgraded,
+        record.responsiveness,
+        record.billingDate,
       ],
     );
     count += 1;
@@ -319,13 +334,13 @@ export async function rematchAccounts(): Promise<{ matched: number; unmatched: n
       ...(SECONDARY_ACCOUNTS[key] ?? []),
     ];
     for (const metaId of ids) {
-      if (!EXCLUDED_META_ACCOUNT_IDS.has(metaId) && !claimed.has(metaId)) claimed.set(metaId, client.id);
+      if (!HIDDEN_META_ACCOUNT_IDS.has(metaId) && !claimed.has(metaId)) claimed.set(metaId, client.id);
     }
   }
   for (const client of hub) {
     const key = normalizeName(client.name);
     for (const account of accounts) {
-      if (claimed.has(account.meta_account_id) || EXCLUDED_META_ACCOUNT_IDS.has(account.meta_account_id)) continue;
+      if (claimed.has(account.meta_account_id) || HIDDEN_META_ACCOUNT_IDS.has(account.meta_account_id)) continue;
       const accountName = normalizeName(account.name);
       if (accountName === key || accountName.includes(key) || key.includes(accountName)) {
         claimed.set(account.meta_account_id, client.id);
@@ -336,7 +351,10 @@ export async function rematchAccounts(): Promise<{ matched: number; unmatched: n
   let matched = 0;
   let unmatched = 0;
   for (const account of accounts) {
-    if (EXCLUDED_META_ACCOUNT_IDS.has(account.meta_account_id)) continue;
+    if (HIDDEN_META_ACCOUNT_IDS.has(account.meta_account_id)) {
+      await sql("update ad_accounts set client_id = null, hidden = true, shown_as = 'hidden' where id = $1", [account.id]);
+      continue;
+    }
     if (account.shown_as === "manual" && account.client_id) {
       matched += 1;
       continue;
