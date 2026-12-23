@@ -60,12 +60,13 @@ export async function getClientCashRows() {
     upgraded: string | null;
     responsiveness: string | null;
     launch_date: string | Date | null;
+    billing_date: string | null;
     defcon: string | null;
     csm_name: string | null;
     ad_performance: string | null;
   }>(
     `select slug, name, lifecycle, stage, hub_status, cash_collected, billing_status, contract_label, end_date,
-            renewal_date, retainer, upsell_amount, upgraded, responsiveness, launch_date, defcon, csm_name, ad_performance
+            renewal_date, retainer, upsell_amount, upgraded, responsiveness, launch_date, billing_date, defcon, csm_name, ad_performance
      from clients where source = 'notion' order by name`,
   );
   return rows.map((row) => ({
@@ -77,8 +78,10 @@ export async function getClientCashRows() {
     paid: row.cash_collected == null ? null : Number(row.cash_collected),
     billingStatus: row.billing_status,
     contractLabel: row.contract_label,
-    renewalDate: placeholderDate(row.renewal_date) ?? placeholderDate(row.end_date),
+    renewalDate: placeholderDate(row.renewal_date),
+    endDate: placeholderDate(row.end_date),
     launchDate: placeholderDate(row.launch_date),
+    billingDate: placeholderDate(row.billing_date),
     retainer: row.retainer == null ? null : Number(row.retainer),
     upgraded: row.upgraded,
     responsiveness: row.responsiveness,

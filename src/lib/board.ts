@@ -3,6 +3,8 @@ import { getReportsPayload } from "./queries";
 import { sql } from "./db";
 import { ready } from "./queries";
 import { clientHealthScore, nextAction } from "./score";
+import { buildTerm, deskGroup, type TermPlan } from "./term";
+import { sourceConnected } from "./sources";
 import { decodeHtmlEntities, normalizeName } from "./names";
 import type { Health } from "./types";
 
@@ -31,6 +33,18 @@ export type BoardClient = {
   cplHealth: Health;
   owedAmount: number | null;
   retainer: number | null;
+  contractLabel: string | null;
+  term: TermPlan;
+  deskGroup: string;
+  dealType: string;
+  lastPaid: string | null;
+  billingStatusLabel: string;
+  whatsapp: { text: string; sender: string; side: string; at: string | null; waiting: boolean } | null;
+  whatsappNote: string;
+  openTasks: number;
+  nextTask: string | null;
+  openTickets: number;
+  latestMeeting: string | null;
 };
 
 function daysUntil(iso: string | null): number | null {
@@ -47,6 +61,7 @@ export async function getClientBoard() {
     "select client_name from whatsapp_threads where waiting_on_us = true",
   );
   const waitingNames = new Set(waiting.map((row) => normalizeName(row.client_name ?? "")).filter(Boolean));
+  const activity = await loadActivity();
   const cards = [...reports.cards, ...reports.onboarding, ...reports.paused, ...reports.churned];
   const bySlug = new Map(cards.map((card) => [card.client.slug, card]));
 
@@ -99,30 +114,160 @@ export async function getClientBoard() {
       cplHealth: card?.health ?? "idle",
       owedAmount: client.owed,
       retainer: client.retainer,
+      contractLabel: client.contractLabel,
+      term: buildTerm({
+        contract: client.contractLabel,
+        launchDate: client.launchDate,
+        endDate: client.endDate,
+        firstSpend: activity.firstSpend.get(client.slug) ?? null,
+      }),
+      deskGroup: "Program",
+      dealType: "Deal type is not recorded",
+      lastPaid: client.billingDate,
+      billingStatusLabel: client.billingStatus ?? "Billing status is not recorded",
+      whatsapp: activity.whatsapp.get(normalizeName(client.name)) ?? null,
+      whatsappNote: activity.whatsappNote,
+      openTasks: activity.tasks.get(normalizeName(client.name))?.count ?? 0,
+      nextTask: activity.tasks.get(normalizeName(client.name))?.next ?? null,
+      openTickets: activity.tickets.get(client.slug) ?? 0,
+      latestMeeting: activity.meetings.get(normalizeName(client.name)) ?? null,
     };
   });
 
-  const stageOrder = ["Kick Off", "First Term", "Renewed", "Paused", "Churned"];
+  for (const row of rows) {
+    const client = clients.find((item) => item.slug === row.slug)!;
+    row.deskGroup = deskGroup({
+      lifecycle: client.lifecycle,
+      paid: client.paid,
+      billingStatus: client.billingStatus,
+      retainer: client.retainer,
+      renewalDate: client.renewalDate,
+      term: row.term,
+    });
+  }
+
+  const stageOrder = ["Onboarding", "Program", "System Management", "Pending", "On hold", "Closed"];
   const groups = stageOrder.map((stage) => ({
     stage,
-    clients: rows.filter((row) => row.stage === stage),
+    clients: rows.filter((row) => row.deskGroup === stage),
   }));
-  const other = rows.filter((row) => !stageOrder.includes(row.stage));
-  if (other.length) groups.push({ stage: "Other", clients: other });
 
   return {
     tiles: {
-      active: rows.filter((row) => row.lifecycle === "active").length,
+      every: rows.length,
       live: rows.filter((row) => row.live).length,
-      notLive: rows.filter((row) => row.lifecycle === "active" && !row.live).length,
+      notLive: rows.filter((row) => !row.live && row.lifecycle !== "churned").length,
+      pending: rows.filter((row) => row.deskGroup === "Pending").length,
+      endingSoon: rows.filter((row) => row.term.daysLeft != null && row.term.daysLeft >= 0 && row.term.daysLeft <= 14 && row.lifecycle !== "churned").length,
       billingDue: rows.filter((row) => row.billingStatus === "Due" || row.billingStatus === "Late" || row.billingStatus === "Failed").length,
-      renewals: rows.filter((row) => {
-        const days = daysUntil(row.renewalDate);
-        return days != null && days >= 0 && days <= 60 && row.lifecycle !== "churned";
-      }).length,
+      healthWatch: rows.filter((row) => row.health !== "good" && row.lifecycle !== "churned").length,
+      whatsappWaiting: rows.filter((row) => row.waiting).length,
+      openTasks: activity.openTasks,
     },
     groups,
     rows,
+  };
+}
+
+async function loadActivity() {
+  const firstSpendRows = await sql<{ slug: string; first_spend: string | Date }>(
+    `select c.slug, min(i.date) as first_spend
+     from clients c
+     join ad_accounts a on a.client_id = c.id
+     join insight_daily i on i.account_id = a.id and i.spend > 0
+     left join campaigns camp on camp.id = i.campaign_id
+     where c.source = 'notion'
+       and (
+         (
+           exists (select 1 from campaigns named where named.account_id = a.id and named.name ilike '%CGF%')
+           and i.grain = 'campaign'
+           and camp.name ilike '%CGF%'
+         )
+         or (
+           not exists (select 1 from campaigns named where named.account_id = a.id and named.name ilike '%CGF%')
+           and i.grain = 'account'
+         )
+       )
+     group by c.slug`,
+  ).catch(() => []);
+  const threads = await sql<{ client_name: string | null; last_message: string | null; last_message_at: string | Date | null; waiting_on_us: boolean }>(
+    "select client_name, last_message, last_message_at, waiting_on_us from whatsapp_threads",
+  ).catch(() => []);
+  const latestMessages = await sql<{ client_name: string | null; sender: string | null; side: string; sent_at: string | Date | null; body: string | null }>(
+    `select distinct on (client_name) client_name, sender, side, sent_at, body
+     from whatsapp_messages
+     order by client_name, sent_at desc nulls last`,
+  ).catch(() => []);
+  const taskRows = await sql<{ client_name: string | null; title: string; status: string | null; due_date: string | Date | null }>(
+    "select client_name, title, status, due_date from notion_tasks",
+  ).catch(() => []);
+  const ticketRows = await sql<{ client_slug: string | null; status: string }>(
+    "select client_slug, status from app_tickets",
+  ).catch(() => []);
+  const meetingRows = await sql<{ client_name: string | null; title: string | null; started_at: string | Date | null }>(
+    "select client_name, title, started_at from fathom_meetings order by started_at desc nulls last",
+  ).catch(() => []);
+  const health = await sql<{ source: string; message: string | null }>(
+    "select source, message from source_health where source in ('whatsapp', 'notion', 'fathom')",
+  ).catch(() => []);
+
+  const open = (status: string | null) => !/done|complete|closed|cancelled/i.test(status ?? "");
+  const tasks = new Map<string, { count: number; next: string | null }>();
+  for (const task of taskRows.filter((row) => open(row.status))) {
+    const key = normalizeName(task.client_name ?? "");
+    if (!key) continue;
+    const current = tasks.get(key) ?? { count: 0, next: null };
+    current.count += 1;
+    const due = task.due_date ? String(task.due_date).slice(0, 10) : null;
+    if (!current.next) current.next = due ? `${task.title} · due ${due}` : task.title;
+    tasks.set(key, current);
+  }
+  const whatsapp = new Map<string, { text: string; sender: string; side: string; at: string | null; waiting: boolean }>();
+  for (const message of latestMessages) {
+    const key = normalizeName(message.client_name ?? "");
+    if (!key || !message.body) continue;
+    const thread = threads.find((row) => normalizeName(row.client_name ?? "") === key);
+    whatsapp.set(key, {
+      text: decodeHtmlEntities(message.body),
+      sender: message.sender || (message.side === "cgf" ? "CGF" : "Client"),
+      side: message.side,
+      at: message.sent_at ? new Date(message.sent_at).toISOString() : null,
+      waiting: Boolean(thread?.waiting_on_us),
+    });
+  }
+  for (const thread of threads) {
+    const key = normalizeName(thread.client_name ?? "");
+    if (!key || whatsapp.has(key) || !thread.last_message) continue;
+    whatsapp.set(key, {
+      text: decodeHtmlEntities(thread.last_message),
+      sender: "Latest message",
+      side: thread.waiting_on_us ? "client" : "cgf",
+      at: thread.last_message_at ? new Date(thread.last_message_at).toISOString() : null,
+      waiting: thread.waiting_on_us,
+    });
+  }
+  const meetings = new Map<string, string>();
+  for (const meeting of meetingRows) {
+    const key = normalizeName(meeting.client_name ?? "");
+    if (!key || meetings.has(key)) continue;
+    const when = meeting.started_at ? new Date(meeting.started_at).toISOString().slice(0, 10) : "date not recorded";
+    meetings.set(key, `${meeting.title ?? "Meeting"} · ${when}`);
+  }
+  const tickets = new Map<string, number>();
+  for (const ticket of ticketRows.filter((row) => row.status === "open" && row.client_slug)) {
+    tickets.set(ticket.client_slug!, (tickets.get(ticket.client_slug!) ?? 0) + 1);
+  }
+  const whatsappHealth = health.find((row) => row.source === "whatsapp")?.message;
+  return {
+    firstSpend: new Map(firstSpendRows.map((row) => [row.slug, String(row.first_spend).slice(0, 10)])),
+    whatsapp,
+    whatsappNote: sourceConnected("whatsapp")
+      ? whatsappHealth ?? "WhatsApp conversation history has not been stored yet."
+      : "WhatsApp is not connected.",
+    tasks,
+    tickets,
+    meetings,
+    openTasks: taskRows.filter((row) => open(row.status)).length,
   };
 }
 
@@ -327,13 +472,36 @@ export async function getClientQuick(slug: string) {
   await ready();
   const reports = await getReportsPayload();
   const card = [...reports.cards, ...reports.onboarding, ...reports.paused, ...reports.churned].find((row) => row.client.slug === slug);
-  const tasks = await sql<{ id: string; title: string; status: string | null }>(
-    "select id, title, status from notion_tasks where client_name ilike $1 order by title limit 8",
+  const tasks = await sql<{ id: string; title: string; status: string | null; assignee: string | null; due_date: string | Date | null }>(
+    "select id, title, status, assignee, due_date from notion_tasks where client_name ilike $1 order by due_date nulls last, title limit 12",
     [client.name],
   );
   const whatsapp = await sql<{ last_message: string | null; waiting_on_us: boolean }>(
     "select last_message, waiting_on_us from whatsapp_threads where client_name ilike $1 limit 1",
     [client.name],
+  );
+  const conversation = await sql<{ id: string; sender: string | null; side: string; sent_at: string | Date | null; body: string | null }>(
+    "select id, sender, side, sent_at, body from whatsapp_messages where client_name ilike $1 order by sent_at desc nulls last limit 15",
+    [client.name],
+  ).catch(() => []);
+  const tickets = await sql<{ id: string; title: string; detail: string | null; status: string }>(
+    "select id, title, detail, status from app_tickets where client_slug = $1 order by created_at desc",
+    [slug],
+  );
+  const flow = await sql<{ id: string; title: string; status: string | null; priority: string | null }>(
+    "select id, title, status, priority from content_flow where client_name ilike $1 order by title limit 12",
+    [client.name],
+  );
+  const notes = await sql<{ id: string; body: string; created_at: string | Date }>(
+    "select id, body, created_at from app_notes where client_slug = $1 order by created_at desc",
+    [slug],
+  );
+  const hub = await sql<{ trade: string | null; offer: string | null; service_area: string | null; checkin_notes: string | null; notion_url: string | null }>(
+    "select trade, offer, service_area, checkin_notes, notion_url from clients where slug = $1",
+    [slug],
+  );
+  const healthRows = await sql<{ source: string; status: string; message: string | null }>(
+    "select source, status, message from source_health where source in ('whatsapp', 'notion', 'fathom', 'highlevel')",
   );
   const meetings = await sql<{ id: string; title: string | null; started_at: string | Date | null; summary: string | null }>(
     "select id, title, started_at, summary from fathom_meetings where client_name ilike $1 order by started_at desc nulls last limit 4",
@@ -353,10 +521,33 @@ export async function getClientQuick(slug: string) {
         }))
       : [],
     health: card?.health ?? "idle",
-    tasks,
+    tasks: tasks.map((task) => ({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      assignee: task.assignee && !task.assignee.includes("user://") ? task.assignee : null,
+      dueDate: task.due_date ? String(task.due_date).slice(0, 10) : null,
+    })),
     whatsapp: thread
       ? { lastMessage: thread.last_message ? decodeHtmlEntities(thread.last_message) : null, waiting }
       : null,
+    conversation: conversation.map((message) => ({
+      id: message.id,
+      sender: message.sender || (message.side === "cgf" ? "CGF" : "Client"),
+      side: message.side,
+      sentAt: message.sent_at ? new Date(message.sent_at).toISOString() : null,
+      body: message.body ? decodeHtmlEntities(message.body) : "",
+    })),
+    tickets,
+    flow,
+    notes: notes.map((note) => ({ id: note.id, body: note.body, createdAt: new Date(note.created_at).toISOString() })),
+    hub: hub[0] ?? null,
+    sourceNotes: {
+      whatsapp: sourceConnected("whatsapp") ? healthRows.find((row) => row.source === "whatsapp")?.message ?? null : "WhatsApp is not connected.",
+      notion: sourceConnected("notion") ? healthRows.find((row) => row.source === "notion")?.message ?? null : "Notion is not connected.",
+      fathom: sourceConnected("fathom") ? healthRows.find((row) => row.source === "fathom")?.message ?? null : "Fathom is not connected.",
+      highlevel: sourceConnected("highlevel") ? healthRows.find((row) => row.source === "highlevel")?.message ?? null : "HighLevel is not connected.",
+    },
     meetings: meetings.map((meeting) => ({
       id: meeting.id,
       title: meeting.title,

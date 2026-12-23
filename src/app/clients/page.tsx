@@ -11,7 +11,7 @@ export default async function ClientsPage() {
       <div className="page-head">
         <div>
           <h1>Clients and cash</h1>
-          <p className="sub">Each client’s stage, ads, paid, owed, renewal, and upsell. Company totals stay on the executive page.</p>
+          <p className="sub">Each client’s term, ads, WhatsApp, tasks, and payment. Notion stage stays on the card. Company totals stay on the executive page.</p>
         </div>
       </div>
       {board.rows.length === 0 ? <p className="note">The client list has not loaded from Notion yet.</p> : <ClientBoard tiles={board.tiles} groups={board.groups} />}

@@ -213,14 +213,16 @@ async function twoChat(path: string): Promise<Record<string, unknown>> {
   return body;
 }
 
-type WhatsAppMessage = { text: string | null; at: string | null; viaApi: boolean; sender: string; pushname: string };
+type WhatsAppMessage = { id: string; text: string | null; at: string | null; viaApi: boolean; sender: string; pushname: string };
 
-function whatsAppMessage(raw: Record<string, unknown>): WhatsAppMessage {
+function whatsAppMessage(raw: Record<string, unknown>, index: number): WhatsAppMessage {
   const payload = (raw.message ?? {}) as { text?: unknown };
   const participant = (raw.participant ?? {}) as { phone_number?: unknown; pushname?: unknown };
+  const at = typeof raw.created_at === "string" ? raw.created_at : null;
   return {
-    text: typeof payload.text === "string" ? decodeHtmlEntities(payload.text).slice(0, 280) : null,
-    at: typeof raw.created_at === "string" ? raw.created_at : null,
+    id: String(raw.uuid ?? raw.id ?? `${at ?? "message"}-${index}`),
+    text: typeof payload.text === "string" ? decodeHtmlEntities(payload.text).slice(0, 500) : null,
+    at,
     viaApi: raw.sent_by === "api",
     sender: String(participant.phone_number ?? "").replace(/\D/g, ""),
     pushname: String(participant.pushname ?? ""),
@@ -253,7 +255,7 @@ async function refreshWhatsApp(): Promise<JobResult> {
     try {
       const body = await twoChat(`/open/whatsapp/groups/messages/${encodeURIComponent(uuid)}?page_number=0`);
       const messages = Array.isArray(body.messages) ? (body.messages as Record<string, unknown>[]) : [];
-      group.messages = messages.map(whatsAppMessage).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+      group.messages = messages.map((message, index) => whatsAppMessage(message, index)).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
     } catch {
       unreadable += 1;
     }
@@ -292,6 +294,26 @@ async function refreshWhatsApp(): Promise<JobResult> {
           Boolean(latest && !latest.viaApi && !staff.has(latest.sender) && !/cgf|cael firth/i.test(latest.pushname)),
       };
     }),
+  );
+  const storedMessages = [...groups].flatMap(([uuid, group]) => {
+    const clientName = matchClientLabel(group.label, clients) ?? group.label;
+    return group.messages.slice(0, 15).map((message) => {
+      const cgf = message.viaApi || staff.has(message.sender) || /cgf|cael firth/i.test(message.pushname);
+      return {
+        id: `${uuid}:${message.id}`,
+        thread_id: uuid,
+        client_name: clientName,
+        sender: message.pushname || (cgf ? "CGF" : "Client"),
+        side: cgf ? "cgf" : "client",
+        sent_at: message.at,
+        body: message.text,
+      };
+    });
+  });
+  await replaceRows(
+    "whatsapp_messages",
+    { id: "text", thread_id: "text", client_name: "text", sender: "text", side: "text", sent_at: "timestamptz", body: "text" },
+    storedMessages,
   );
   return {
     message: `${groups.size} client groups loaded.${unreadable ? ` Messages could not be read in ${unreadable}.` : ""}`,
