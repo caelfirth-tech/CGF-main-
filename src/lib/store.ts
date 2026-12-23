@@ -387,13 +387,19 @@ export async function ingestPayload(payload: {
   return { hub: hubCount, checkins: checkinCount, accounts: accountCount, ...match };
 }
 
-async function readSnapshot(name: string): Promise<unknown | null> {
-  const dirs = [process.env.SNAPSHOT_DIR?.trim(), path.join(process.cwd(), ".snapshots")].filter(Boolean) as string[];
+async function readSnapshot(names: string[]): Promise<unknown | null> {
+  const dirs = [
+    process.env.SNAPSHOT_DIR?.trim(),
+    path.join(process.cwd(), ".snapshots"),
+    path.join(process.cwd(), "bootstrap"),
+  ].filter(Boolean) as string[];
   for (const dir of dirs) {
-    try {
-      return JSON.parse(await readFile(path.join(dir, name), "utf8")) as unknown;
-    } catch {
-      // Snapshot files are optional and must never be committed.
+    for (const name of names) {
+      try {
+        return JSON.parse(await readFile(path.join(dir, name), "utf8")) as unknown;
+      } catch {
+        // Snapshot files are optional and must never be committed.
+      }
     }
   }
   return null;
@@ -401,9 +407,9 @@ async function readSnapshot(name: string): Promise<unknown | null> {
 
 export async function seedFromLocalSnapshots(): Promise<boolean> {
   const [hub, checkins, accounts] = await Promise.all([
-    readSnapshot("notion_client_hub.json"),
-    readSnapshot("notion_ad_checkin_tracker.json"),
-    readSnapshot("meta_ad_accounts.json"),
+    readSnapshot(["notion_client_hub.json", "hub.json"]),
+    readSnapshot(["notion_ad_checkin_tracker.json", "checkins.json"]),
+    readSnapshot(["meta_ad_accounts.json", "accounts.json"]),
   ]);
   if (!hub && !checkins && !accounts) return false;
   await ingestPayload({

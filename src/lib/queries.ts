@@ -1,7 +1,7 @@
 import { sql } from "./db";
 import { addDays, yesterdayInZone } from "./format";
 import { cplHealth } from "./health";
-import { seedIfEmpty } from "./seed";
+import { ensureLiveData } from "./seed";
 import { accountStats } from "./store";
 import { assignTiers, isConsolidated, type TieredAd } from "./tiers";
 import type {
@@ -146,7 +146,7 @@ function mapInsight(row: InsightDb): DailyRow {
 }
 
 export async function ready(): Promise<void> {
-  await seedIfEmpty();
+  await ensureLiveData();
 }
 
 export async function getSyncInfo(): Promise<SyncInfo> {

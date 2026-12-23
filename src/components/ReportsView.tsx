@@ -5,9 +5,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CplBars, SpendLeadsChart } from "@/components/Charts";
 import { adsManagerUrl, cplLabel, money, pct, stamp } from "@/lib/format";
+import { lifecycleLabel } from "@/lib/lifecycle";
 import type { AgencyBlock, ClientCard, QuickView, ReportsPayload } from "@/lib/queries";
 import { SyncButton } from "@/components/SyncButton";
-import { NotionContext } from "@/components/NotionContext";
 
 export function ReportsView({
   payload,
@@ -34,9 +34,15 @@ export function ReportsView({
           <p className="sub">
             Every client at a glance across 30, 14 and 7 days. Click a card for the ad-level read.
           </p>
-          <p className="kicker" style={{ marginTop: 10 }}>
-            Synced {stamp(payload.sync.lastSyncedAt)} · Windows end {payload.sync.windowEnd ?? "—"} (complete days)
-          </p>
+          {payload.sync.lastSyncedAt ? (
+            <p className="kicker" style={{ marginTop: 10 }}>
+              Synced {stamp(payload.sync.lastSyncedAt)} · Windows end {payload.sync.windowEnd ?? "—"} (complete days)
+            </p>
+          ) : (
+            <p className="kicker" style={{ marginTop: 10 }}>
+              Windows end {payload.sync.windowEnd ?? "—"} (complete days)
+            </p>
+          )}
         </div>
         <div className="head-actions">
           <input
@@ -64,17 +70,11 @@ export function ReportsView({
       </div>
 
       {!payload.sync.metaConnected ? (
-        <div className="banner">
-          Meta is not connected. Add META_ACCESS_TOKEN or ingest a real Meta snapshot. Sample clients are not used.
-        </div>
-      ) : payload.sync.source !== "meta" ? (
-        <div className="banner">
-          Showing {payload.sync.accountCount} real Meta ad accounts
-          {payload.sync.matchedCount ? ` · ${payload.sync.matchedCount} matched to Notion Client HUB` : ""}.
-          {payload.sync.tokenConfigured
-            ? " Use Sync Meta to refresh live spend."
-            : " Live spend sync needs META_ACCESS_TOKEN on the published app."}
-        </div>
+        <div className="banner">Meta is not connected.</div>
+      ) : null}
+
+      {payload.cards.length === 0 && payload.sync.metaConnected ? (
+        <div className="banner">No active clients to show.</div>
       ) : null}
 
       <div className="grid">
@@ -88,44 +88,22 @@ export function ReportsView({
       <LifecycleSection title="Churned" cards={payload.churned} />
       <LifecycleSection title="Unmatched Meta accounts" cards={payload.unmatched} />
 
-      <section className="section">
-        <h2>No spend in 30 days</h2>
-        <div className="plain-list">
-          {payload.noSpend.map((row) => (
-            <div className="plain-row" key={row.client.slug}>
-              <div>
-                <strong>{row.client.name}</strong>
-                <div className="meta">
-                  {row.reason} · {row.client.stage}
+      {payload.noAccount.length > 0 ? (
+        <section className="section">
+          <h2>Clients with no ad account shared</h2>
+          <div className="plain-list">
+            {payload.noAccount.map((client) => (
+              <div className="plain-row" key={client.slug}>
+                <div>
+                  <strong>{client.name}</strong>
+                  <div className="meta">{lifecycleLabel(client.lifecycle)}</div>
                 </div>
+                <Link href={`/c/${client.slug}`}>Full report</Link>
               </div>
-              <div className="right-actions">
-                <Link href={`/c/${row.client.slug}`}>Full report</Link>
-                {row.accounts[0] ? (
-                  <a href={adsManagerUrl(row.accounts[0].metaAccountId)} target="_blank" rel="noreferrer">
-                    Ads Manager
-                  </a>
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="section">
-        <h2>Clients with no ad account shared</h2>
-        <div className="plain-list">
-          {payload.noAccount.map((client) => (
-            <div className="plain-row" key={client.slug}>
-              <div>
-                <strong>{client.name}</strong>
-                <div className="meta">{client.stage}</div>
-              </div>
-              <Link href={`/c/${client.slug}`}>Full report</Link>
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="agency">
         <h2>Agency view</h2>
@@ -160,11 +138,7 @@ function ClientCardView({ card }: { card: ClientCard }) {
       <div className="card-top">
         <div>
           <h2>{card.client.name}</h2>
-          <div className="meta">
-            Target ${card.client.cplTargetLow} to ${card.client.cplTargetHigh} CPL · {card.client.stage}
-            {card.client.hubStatus ? ` · ${card.client.hubStatus}` : ""}
-          </div>
-          <NotionContext client={card.client} compact />
+          <div className="meta">{lifecycleLabel(card.client.lifecycle)}</div>
         </div>
         <div className={`cpl ${card.health}`}>
           {card.windows["7d"].leads > 0
@@ -199,20 +173,17 @@ function ClientCardView({ card }: { card: ClientCard }) {
           })}
         </tbody>
       </table>
-      {card.pausedSpend30 > 0 ? (
-        <p className="note">Plus {money(card.pausedSpend30, currency)} in paused campaigns over 30 days.</p>
-      ) : null}
       <div className="card-actions">
         <Link className="linkish" href={`/reports?client=${card.client.slug}`}>
           Open quick view
         </Link>
         <div className="right-actions">
           <Link href={`/c/${card.client.slug}`}>Full report</Link>
-          {card.accounts.map((account) => (
-            <a key={account.id} href={adsManagerUrl(account.metaAccountId)} target="_blank" rel="noreferrer">
+          {card.accounts[0] ? (
+            <a href={adsManagerUrl(card.accounts[0].metaAccountId)} target="_blank" rel="noreferrer">
               Ads Manager
             </a>
-          ))}
+          ) : null}
         </div>
       </div>
     </article>
@@ -322,9 +293,7 @@ function QuickDrawer({ quick }: { quick: QuickView }) {
         <div className="page-head">
           <div>
             <h2>{quick.client.name}</h2>
-            <p className="meta">
-              Target ${quick.client.cplTargetLow} to ${quick.client.cplTargetHigh} CPL · {quick.client.stage}
-            </p>
+            <p className="meta">{lifecycleLabel(quick.client.lifecycle)}</p>
           </div>
           <button className="btn ghost" onClick={() => router.push("/reports")}>Close</button>
         </div>

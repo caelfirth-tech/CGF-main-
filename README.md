@@ -19,7 +19,7 @@ The app never falls back to sample clients. Every listed ad account comes from M
 - `NOTION_TOKEN` re-reads Client HUB and the Ad Check-in Tracker on each Notion sync
 - `CGF_REPORTS_INGEST_SECRET` protects `POST /api/ingest` for real Meta and Notion snapshots
 
-`POST /api/sync` refreshes Meta, and Notion when `NOTION_TOKEN` is set. `/api/cron/sync` runs the same sync on the daily schedule when the ingest or cron secret is provided.
+When `META_ACCESS_TOKEN` is set, the first page load runs a read-only Meta sync and stores campaign and ad insights. `POST /api/sync` refreshes Meta, and Notion when `NOTION_TOKEN` is set. `/api/cron/sync` runs the same sync on the daily schedule when the ingest or cron secret is provided.
 
 CGF Media's own account `act_1384183329435078` is excluded.
 

@@ -2,30 +2,21 @@ import { money } from "@/lib/format";
 import { lifecycleLabel } from "@/lib/lifecycle";
 import type { ClientRow } from "@/lib/types";
 
-export function NotionContext({ client, compact = false }: { client: ClientRow; compact?: boolean }) {
-  const bits = [
-    lifecycleLabel(client.lifecycle),
-    client.stage,
-    client.hubStatus,
-    client.defcon,
-  ].filter(Boolean);
+export function NotionContext({ client }: { client: ClientRow }) {
   return (
-    <div className={compact ? "notion-context compact" : "notion-context"}>
-      <div className="meta">{bits.join(" · ")}</div>
-      {!compact ? (
-        <div className="notion-grid">
-          <Fact label="Trade" value={client.trade} />
-          <Fact label="Offer" value={client.offer} />
-          <Fact label="Service area" value={client.serviceArea} />
-          <Fact label="Ad spend/day" value={client.adSpendDay} />
-          <Fact label="Cash collected" value={client.cashCollected != null ? money(client.cashCollected, "CAD") : null} />
-          <Fact label="Billing" value={client.billingStatus} />
-        </div>
-      ) : (
-        <div className="note">
-          {[client.trade, client.defcon, client.billingStatus].filter(Boolean).join(" · ") || "Notion context pending"}
-        </div>
-      )}
+    <div className="notion-context">
+      <div className="meta">
+        {[lifecycleLabel(client.lifecycle), client.stage, client.hubStatus, client.defcon].filter(Boolean).join(" · ")}
+      </div>
+      <div className="notion-grid">
+        <Fact label="Trade" value={client.trade} />
+        <Fact label="Offer" value={client.offer} />
+        <Fact label="Service area" value={client.serviceArea} />
+        <Fact label="DEFCON" value={client.defcon} />
+        <Fact label="Ad spend/day" value={client.adSpendDay} />
+        <Fact label="Cash collected" value={client.cashCollected != null ? money(client.cashCollected, "CAD") : null} />
+        <Fact label="Billing" value={client.billingStatus} />
+      </div>
       {client.checkinNotes ? (
         <p className="note">
           Latest check-in{client.checkinAt ? ` ${client.checkinAt}` : ""}: {client.checkinNotes}

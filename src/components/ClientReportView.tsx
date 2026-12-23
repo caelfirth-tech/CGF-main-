@@ -37,7 +37,6 @@ export function ClientReportView({ report }: { report: ClientReport }) {
         <div>
           <div className="kicker">Client report</div>
           <h1>{report.client.name}</h1>
-          <p className="meta">{report.client.stage}</p>
           <NotionContext client={report.client} />
           <div className="form-row" style={{ marginTop: 10 }}>
             <span className="note">CPL target</span>
