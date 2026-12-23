@@ -1,10 +1,23 @@
 import { requireIdentity } from "../../../../../cursor/identity";
+import { getClientQuick } from "@/lib/board";
 import { sql } from "@/lib/db";
 import { ready } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
 const STAGES = new Set(["Kick Off", "First Term", "Renewed", "Paused", "Churned", "Unmatched"]);
+
+export async function GET(request: Request, context: { params: Promise<{ slug: string }> }) {
+  const identity = await requireIdentity(request);
+  if (identity instanceof Response) return identity;
+  const { slug } = await context.params;
+  if (!/^[a-z0-9-]+$/.test(slug)) {
+    return Response.json({ error: "invalid client" }, { status: 400 });
+  }
+  const quick = await getClientQuick(slug);
+  if (!quick) return Response.json({ error: "not found" }, { status: 404 });
+  return Response.json(quick, { headers: { "cache-control": "private, no-store" } });
+}
 
 export async function PATCH(request: Request, context: { params: Promise<{ slug: string }> }) {
   const identity = await requireIdentity(request);

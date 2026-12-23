@@ -24,7 +24,7 @@ export default async function ClientWorkspacePage({ params }: { params: Promise<
       </div>
       <div className="kpi-row">
         <div className="kpi"><span className="kicker">Paid</span><b>{client.paid == null ? "—" : money(client.paid, "CAD")}</b></div>
-        <div className="kpi"><span className="kicker">Owed</span><b>{client.owed == null ? "Not available" : money(client.owed, "CAD")}</b></div>
+        <div className="kpi"><span className="kicker">Owed</span><b>{client.owedLabel}</b></div>
         <div className="kpi"><span className="kicker">Billing</span><b>{client.billingStatus ?? "—"}</b></div>
         <div className="kpi"><span className="kicker">Renewal</span><b>{client.renewalDate ?? "—"}</b></div>
       </div>

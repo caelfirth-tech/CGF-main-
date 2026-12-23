@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CplBars, SpendLeadsChart } from "@/components/Charts";
 import { adsManagerUrl, cplLabel, money, pct, stamp } from "@/lib/format";
 import { lifecycleLabel } from "@/lib/lifecycle";
-import type { AgencyBlock, ClientCard, QuickView, ReportsPayload } from "@/lib/queries";
+import type { AgencyBlock, ClientCard, QuickView as QuickViewData, ReportsPayload } from "@/lib/queries";
+import { QuickView } from "@/components/QuickView";
 import { SyncButton } from "@/components/SyncButton";
 
 export function ReportsView({
@@ -16,10 +17,11 @@ export function ReportsView({
 }: {
   payload: ReportsPayload;
   agency: AgencyBlock[];
-  quick: QuickView | null;
+  quick: QuickViewData | null;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
+  const [openSlug, setOpenSlug] = useState(quick?.client.slug ?? null);
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return payload.jump;
@@ -32,7 +34,7 @@ export function ReportsView({
         <div>
           <h1>Client reports</h1>
           <p className="sub">
-            Every client at a glance across 30, 14 and 7 days. Click a card for the ad-level read.
+            Matched CGF clients only. Results start on the Notion Launch Date when that date exists. Click a card for the ad-level read.
           </p>
           {payload.sync.lastSyncedAt ? (
             <p className="kicker" style={{ marginTop: 10 }}>
@@ -79,14 +81,14 @@ export function ReportsView({
 
       <div className="grid">
         {payload.cards.map((card) => (
-          <ClientCardView key={card.client.slug} card={card} />
+          <ClientCardView key={card.client.slug} card={card} onOpen={setOpenSlug} />
         ))}
       </div>
 
-      <LifecycleSection title="Onboarding" cards={payload.onboarding} />
-      <LifecycleSection title="Paused" cards={payload.paused} />
-      <LifecycleSection title="Churned" cards={payload.churned} />
-      <LifecycleSection title="Unmatched Meta accounts" cards={payload.unmatched} />
+      <LifecycleSection title="Onboarding" cards={payload.onboarding} onOpen={setOpenSlug} />
+      <LifecycleSection title="Paused" cards={payload.paused} onOpen={setOpenSlug} />
+      <LifecycleSection title="Churned" cards={payload.churned} onOpen={setOpenSlug} />
+      {null}
 
       {payload.noAccount.length > 0 ? (
         <section className="section">
@@ -112,32 +114,32 @@ export function ReportsView({
         ))}
       </section>
 
-      {quick ? <QuickDrawer quick={quick} /> : null}
+      {openSlug ? <QuickView slug={openSlug} onClose={() => { setOpenSlug(null); router.push("/reports"); }} /> : null}
     </>
   );
 }
 
-function LifecycleSection({ title, cards }: { title: string; cards: ClientCard[] }) {
+function LifecycleSection({ title, cards, onOpen }: { title: string; cards: ClientCard[]; onOpen: (slug: string) => void }) {
   if (cards.length === 0) return null;
   return (
     <section className="section">
       <h2>{title}</h2>
       <div className="grid">
         {cards.map((card) => (
-          <ClientCardView key={card.client.slug} card={card} />
+          <ClientCardView key={card.client.slug} card={card} onOpen={onOpen} />
         ))}
       </div>
     </section>
   );
 }
 
-function ClientCardView({ card }: { card: ClientCard }) {
+function ClientCardView({ card, onOpen }: { card: ClientCard; onOpen: (slug: string) => void }) {
   const currency = card.currency;
   return (
     <article className={`card ${card.health}`}>
       <div className="card-top">
         <div>
-          <h2>{card.client.name}</h2>
+          <h2><button className="linkish" onClick={() => onOpen(card.client.slug)}>{card.client.name}</button></h2>
           <div className="meta">{lifecycleLabel(card.client.lifecycle)}</div>
         </div>
         <div className={`cpl ${card.health}`}>
@@ -174,9 +176,9 @@ function ClientCardView({ card }: { card: ClientCard }) {
         </tbody>
       </table>
       <div className="card-actions">
-        <Link className="linkish" href={`/reports?client=${card.client.slug}`}>
+        <button className="linkish" onClick={() => onOpen(card.client.slug)}>
           Open quick view
-        </Link>
+        </button>
         <div className="right-actions">
           <Link href={`/c/${card.client.slug}`}>Full report</Link>
           {card.accounts[0] ? (
@@ -273,91 +275,5 @@ function AgencyView({ block }: { block: AgencyBlock }) {
         </table>
       </div>
     </div>
-  );
-}
-
-function QuickDrawer({ quick }: { quick: QuickView }) {
-  const router = useRouter();
-  const [range, setRange] = useState<"30d" | "14d" | "7d">("7d");
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") router.push("/reports");
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [router]);
-  return (
-    <>
-      <button className="drawer-backdrop" aria-label="Close quick view" onClick={() => router.push("/reports")} />
-      <aside className="drawer">
-        <div className="page-head">
-          <div>
-            <h2>{quick.client.name}</h2>
-            <p className="meta">{lifecycleLabel(quick.client.lifecycle)}</p>
-          </div>
-          <button className="btn ghost" onClick={() => router.push("/reports")}>Close</button>
-        </div>
-        <div className="form-row">
-          <Link className="btn" href={`/c/${quick.client.slug}`}>Open full report</Link>
-          <div className="switch">
-            {(["30d", "14d", "7d"] as const).map((key) => (
-              <button key={key} className={range === key ? "on" : ""} onClick={() => setRange(key)}>
-                {key.toUpperCase()}
-              </button>
-            ))}
-          </div>
-          {quick.accounts.map((account) => (
-            <a key={account.id} className="btn" href={adsManagerUrl(account.metaAccountId)} target="_blank" rel="noreferrer">
-              Ads Manager
-            </a>
-          ))}
-        </div>
-        <table>
-          <thead>
-            <tr><th>Window</th><th>Spend</th><th>Leads</th><th>CPL</th></tr>
-          </thead>
-          <tbody>
-            {quick.windows.map((window) => (
-              <tr key={window.key} className={window.key === range || (range === "7d" && window.key === "7d") ? "on" : ""}>
-                <td>{window.label}</td>
-                <td>{money(window.spend, quick.currency)}</td>
-                <td>{window.leads}</td>
-                <td className={`cpl ${window.key === "7d" ? quick.health : ""}`}>
-                  {cplLabel(window.spend, window.leads, quick.currency)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="chart-card" style={{ marginTop: 16 }}>
-          <div className="kicker">Daily, last 7 days</div>
-          <SpendLeadsChart data={quick.daily} />
-          <p className="note">Bars are daily spend, the line is daily leads. Last {range.toUpperCase()} complete days.</p>
-        </div>
-        <div className="section">
-          <div className="kicker">Campaigns, last 7 days</div>
-          <p className="note">Every active campaign on its own line, ranked by share of spend.</p>
-          <div className="plain-list" style={{ marginTop: 10 }}>
-            {quick.campaigns.map((campaign) => (
-              <div className="plain-row" key={campaign.id}>
-                <div>
-                  <strong>{campaign.name}</strong>
-                  <div className="meta">
-                    {pct(campaign.share)} of spend · {campaign.adsDelivering} ads delivering · {campaign.objective}
-                  </div>
-                </div>
-                <div style={{ textAlign: "right", flexShrink: 0 }}>
-                  <div>{money(campaign.spend, quick.currency)}</div>
-                  <div className="note" style={{ whiteSpace: "nowrap" }}>{campaign.leads} leads · {cplLabel(campaign.spend, campaign.leads, quick.currency)}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-        {quick.warnings.map((warning) => (
-          <div className="warnbox" key={warning}>{warning}</div>
-        ))}
-      </aside>
-    </>
   );
 }

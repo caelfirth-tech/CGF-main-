@@ -1,5 +1,7 @@
 import { sql } from "./db";
+import { decodeHtmlEntities } from "./names";
 import { ready } from "./queries";
+import { formatToronto, latestScheduledSlot, nextScheduledSlot } from "./schedule";
 import { listSourceStates } from "./sources";
 import type { SessionViewer } from "./roles";
 
@@ -29,6 +31,17 @@ export async function getSourceHealth() {
   }));
 }
 
+export function getSyncSchedule() {
+  const last = latestScheduledSlot();
+  const next = nextScheduledSlot();
+  return {
+    lastSlotLabel: last.label,
+    nextSlotLabel: next.label,
+    nextSlotAt: formatToronto(next.at),
+    note: "This app is team-only, so an outside schedule cannot open it. Sources refresh when a signed-in person opens the app after 7:00 AM, 12:00 PM, or 5:00 PM Toronto time, and again if the server is still awake at those times.",
+  };
+}
+
 export async function getClientCashRows() {
   await ready();
   const rows = await sql<{
@@ -41,10 +54,18 @@ export async function getClientCashRows() {
     billing_status: string | null;
     contract_label: string | null;
     end_date: string | Date | null;
+    renewal_date: string | Date | null;
+    retainer: string | number | null;
+    upsell_amount: string | number | null;
+    upgraded: string | null;
+    responsiveness: string | null;
+    launch_date: string | Date | null;
     defcon: string | null;
     csm_name: string | null;
+    ad_performance: string | null;
   }>(
-    `select slug, name, lifecycle, stage, hub_status, cash_collected, billing_status, contract_label, end_date, defcon, csm_name
+    `select slug, name, lifecycle, stage, hub_status, cash_collected, billing_status, contract_label, end_date,
+            renewal_date, retainer, upsell_amount, upgraded, responsiveness, launch_date, defcon, csm_name, ad_performance
      from clients where source = 'notion' order by name`,
   );
   return rows.map((row) => ({
@@ -56,13 +77,38 @@ export async function getClientCashRows() {
     paid: row.cash_collected == null ? null : Number(row.cash_collected),
     billingStatus: row.billing_status,
     contractLabel: row.contract_label,
-    renewalDate: placeholderDate(row.end_date),
+    renewalDate: placeholderDate(row.renewal_date) ?? placeholderDate(row.end_date),
+    launchDate: placeholderDate(row.launch_date),
+    retainer: row.retainer == null ? null : Number(row.retainer),
+    upgraded: row.upgraded,
+    responsiveness: row.responsiveness,
+    adPerformance: row.ad_performance,
     defcon: row.defcon,
     csmName: row.csm_name && !row.csm_name.includes("user://") ? row.csm_name : null,
-    owed: null as number | null,
-    upsell: null as string | null,
+    owed: row.billing_status === "Due" || row.billing_status === "Late" || row.billing_status === "Failed"
+      ? (row.retainer == null ? null : Number(row.retainer))
+      : row.billing_status === "Paid"
+        ? 0
+        : null,
+    owedLabel: owedLabel(row.billing_status, row.retainer == null ? null : Number(row.retainer)),
+    upsell: upsellLabel(row.upsell_amount == null ? null : Number(row.upsell_amount), row.upgraded),
     health: healthFromClient(row.lifecycle, row.defcon, row.billing_status),
   }));
+}
+
+function owedLabel(billing: string | null, retainer: number | null): string {
+  if (billing === "Paid") return "Nothing due";
+  if (billing === "Due" || billing === "Late" || billing === "Failed") {
+    return retainer == null ? billing : `${billing} · retainer $${retainer.toLocaleString("en-US")}`;
+  }
+  if (billing === "Paused") return "Billing paused";
+  return "Not recorded";
+}
+
+function upsellLabel(amount: number | null, upgraded: string | null): string {
+  if (amount != null && amount > 0) return `$${amount.toLocaleString("en-US")}${upgraded ? ` · ${upgraded}` : ""}`;
+  if (upgraded) return upgraded;
+  return "Not recorded";
 }
 
 function healthFromClient(lifecycle: string, defcon: string | null, billing: string | null): "good" | "warn" | "bad" | "idle" {
@@ -82,9 +128,17 @@ function daysUntil(iso: string | null): number | null {
 export async function getOverview(session: SessionViewer) {
   const clients = await getClientCashRows();
   await ready();
-  const waiting = await sql<{ id: string; name: string; last_message: string | null }>(
-    "select id, name, last_message from whatsapp_threads where waiting_on_us = true order by name",
+  const waitingRows = await sql<{ id: string; name: string; client_name: string | null; last_message: string | null }>(
+    `select w.id, w.name, w.client_name, w.last_message
+     from whatsapp_threads w
+     left join clients c on c.source = 'notion' and lower(c.name) = lower(coalesce(w.client_name, ''))
+     where w.waiting_on_us = true and coalesce(c.lifecycle, '') <> 'churned'
+     order by w.name`,
   );
+  const waiting = waitingRows.map((thread) => ({
+    ...thread,
+    last_message: thread.last_message ? decodeHtmlEntities(thread.last_message) : null,
+  }));
   const attention = clients
     .filter(
       (client) =>
@@ -165,9 +219,18 @@ export async function getMeetings() {
 
 export async function getWhatsApp() {
   await ready();
-  return sql<{ id: string; name: string; last_message: string | null; waiting_on_us: boolean }>(
-    "select id, name, last_message, waiting_on_us from whatsapp_threads order by name",
+  const rows = await sql<{ id: string; name: string; client_name: string | null; last_message: string | null; waiting_on_us: boolean; lifecycle: string | null }>(
+    `select w.id, w.name, w.client_name, w.last_message, w.waiting_on_us, c.lifecycle
+     from whatsapp_threads w
+     left join clients c on c.source = 'notion' and lower(c.name) = lower(coalesce(w.client_name, ''))
+     order by w.name`,
   );
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    last_message: row.last_message ? decodeHtmlEntities(row.last_message) : null,
+    waiting_on_us: row.waiting_on_us && row.lifecycle !== "churned",
+  }));
 }
 
 export async function getTickets() {

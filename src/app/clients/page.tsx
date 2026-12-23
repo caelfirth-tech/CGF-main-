@@ -1,47 +1,20 @@
-import Link from "next/link";
+import { ClientBoard } from "@/components/ClientBoard";
 import { PageFrame } from "@/components/PageFrame";
-import { money } from "@/lib/format";
-import { lifecycleLabel } from "@/lib/lifecycle";
-import { getClientCashRows } from "@/lib/os-data";
+import { getClientBoard } from "@/lib/board";
 
 export const dynamic = "force-dynamic";
 
 export default async function ClientsPage() {
-  const clients = await getClientCashRows();
+  const board = await getClientBoard();
   return (
     <PageFrame path="/clients">
       <div className="page-head">
         <div>
           <h1>Clients and cash</h1>
-          <p className="sub">Per-client status, cash collected, billing, and renewal. Company totals are executive-only.</p>
+          <p className="sub">Each client’s stage, ads, paid, owed, renewal, and upsell. Company totals stay on the executive page.</p>
         </div>
       </div>
-      <div className="table-scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>Client</th>
-            <th>Status</th>
-            <th>Paid</th>
-            <th>Owed</th>
-            <th>Renewal</th>
-            <th>Upsell</th>
-          </tr>
-        </thead>
-        <tbody>
-          {clients.map((client) => (
-            <tr key={client.slug}>
-              <td><Link href={`/clients/${client.slug}`}>{client.name}</Link></td>
-              <td><span className="pill">{lifecycleLabel(client.lifecycle)}</span></td>
-              <td>{client.paid == null ? "—" : money(client.paid, "CAD")}</td>
-              <td>{client.owed == null ? (client.billingStatus === "Due" ? "Due" : "Not available") : money(client.owed, "CAD")}</td>
-              <td>{client.renewalDate ?? "—"}</td>
-              <td>{client.upsell ?? "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      </div>
+      {board.rows.length === 0 ? <p className="note">The client list has not loaded from Notion yet.</p> : <ClientBoard tiles={board.tiles} groups={board.groups} />}
     </PageFrame>
   );
 }

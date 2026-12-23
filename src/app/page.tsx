@@ -1,7 +1,6 @@
 import Link from "next/link";
+import { OverviewClients } from "@/components/OverviewClients";
 import { PageFrame } from "@/components/PageFrame";
-import { money } from "@/lib/format";
-import { lifecycleLabel } from "@/lib/lifecycle";
 import { getOverview } from "@/lib/os-data";
 import { getSession } from "@/lib/roles";
 
@@ -93,39 +92,7 @@ export default async function OverviewPage() {
       <section className="section">
         <h2>Clients</h2>
         {loaded ? null : <p className="note">{NOT_LOADED}</p>}
-        <div className="table-scroll" hidden={!loaded}>
-        <table>
-          <thead>
-            <tr>
-              <th>Client</th>
-              <th>Status</th>
-              <th>Health</th>
-              <th>Paid</th>
-              <th>Owed</th>
-              <th>Renewal</th>
-              <th>Upsell</th>
-            </tr>
-          </thead>
-          <tbody>
-            {overview.clients.map((client) => (
-              <tr key={client.slug}>
-                <td><Link href={`/clients/${client.slug}`}>{client.name}</Link></td>
-                <td><span className="pill">{lifecycleLabel(client.lifecycle)}</span></td>
-                <td>
-                  <span className="health-label">
-                    <span className={`health-dot ${client.health}`} />
-                    {client.health === "good" ? "Healthy" : client.health === "warn" ? "Watch" : client.health === "bad" ? "At risk" : "No signal"}
-                  </span>
-                </td>
-                <td>{client.paid == null ? "—" : money(client.paid, "CAD")}</td>
-                <td>{client.owed == null ? (client.billingStatus === "Due" ? "Due" : "Not available") : money(client.owed, "CAD")}</td>
-                <td>{client.renewalDate ?? "—"}</td>
-                <td>{client.upsell ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
+        {loaded ? <OverviewClients clients={overview.clients} /> : null}
       </section>
     </PageFrame>
   );

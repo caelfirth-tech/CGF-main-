@@ -1,4 +1,33 @@
+/** CGF's own ad account. Kept off client reports. Meta sync stays read-only. */
 export const EXCLUDED_META_ACCOUNT_IDS = new Set(["1384183329435078"]);
+
+/** Accounts that must not appear in client lists, the Reports dropdown, or the default ad report. */
+export const HIDDEN_META_ACCOUNT_IDS = new Set(["1384183329435078", "2550543475433844"]);
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+/** Turns &#x27;, &#39;, and named entities into the characters people typed. */
+export function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, body: string) => {
+    if (body[0] === "#") {
+      const code = body[1] === "x" || body[1] === "X" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
+      if (!Number.isFinite(code) || code <= 0) return match;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return match;
+      }
+    }
+    return NAMED_ENTITIES[body.toLowerCase()] ?? match;
+  });
+}
 
 export const KNOWN_BLANK_MAPPINGS: Record<string, string[]> = {
   "north star property care": ["1572025701251632"],
@@ -17,7 +46,7 @@ export const SECONDARY_ACCOUNTS: Record<string, string[]> = {
 };
 
 export function stripHtml(value: string): string {
-  return value.replace(/<[^>]+>/g, "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+  return decodeHtmlEntities(value).replace(/<[^>]+>/g, "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
 export function plainText(value: string): string {
