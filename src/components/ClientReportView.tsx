@@ -37,6 +37,7 @@ export function ClientReportView({ report }: { report: ClientReport }) {
         <div>
           <div className="kicker">Client report</div>
           <h1>{report.client.name}</h1>
+          <p className="note">{report.campaignScope === "cgf" ? "Totals count campaigns with CGF in the name." : "No campaign name contains CGF, so totals start on the Launch Date when that date exists."}</p>
           <NotionContext client={report.client} />
           <div className="form-row" style={{ marginTop: 10 }}>
             <span className="note">CPL target</span>
@@ -161,7 +162,9 @@ export function ClientReportView({ report }: { report: ClientReport }) {
             <tr><th>Campaign</th><th>Status</th><th>Spend</th><th>Leads</th><th>CPL</th><th>Share</th></tr>
           </thead>
           <tbody>
-            {report.campaignBreakdown.map((campaign) => (
+            {report.campaignBreakdown.length === 0 ? (
+              <tr><td colSpan={6}>No campaign spend is in the current CGF or Launch Date window.</td></tr>
+            ) : report.campaignBreakdown.map((campaign) => (
               <tr key={campaign.id}>
                 <td>{campaign.name}</td>
                 <td>{campaign.status}</td>
@@ -216,6 +219,40 @@ export function ClientReportView({ report }: { report: ClientReport }) {
           </tbody>
         </table>
       </section>
+
+      {report.otherCampaigns.length > 0 || report.otherAds.length > 0 ? (
+        <details className="section other-ads">
+          <summary>Other ads in this account</summary>
+          <p className="note">These campaigns do not have CGF in the name. They are left out of the totals above.</p>
+          <table>
+            <thead><tr><th>Campaign</th><th>Status</th><th>Spend</th><th>Leads</th><th>CPL</th></tr></thead>
+            <tbody>
+              {report.otherCampaigns.map((campaign) => (
+                <tr key={campaign.id}>
+                  <td>{campaign.name}</td>
+                  <td>{campaign.status}</td>
+                  <td>{money(campaign.spend, report.currency)}</td>
+                  <td>{campaign.leads}</td>
+                  <td>{cplLabel(campaign.spend, campaign.leads, report.currency)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <table>
+            <thead><tr><th>Ad</th><th>Campaign</th><th>Spend</th><th>Leads</th></tr></thead>
+            <tbody>
+              {report.otherAds.map((ad) => (
+                <tr key={ad.id}>
+                  <td>{ad.name}</td>
+                  <td>{ad.campaignName}</td>
+                  <td>{money(ad.spend, report.currency)}</td>
+                  <td>{ad.leads}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ) : null}
 
       <section className="section">
         <h2>Tier changes</h2>

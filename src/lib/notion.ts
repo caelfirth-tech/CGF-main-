@@ -26,6 +26,12 @@ export type HubRecord = {
   contractLabel: string | null;
   csmName: string | null;
   driveUrl: string | null;
+  renewalDate: string | null;
+  retainer: number | null;
+  upsellAmount: number | null;
+  upgraded: string | null;
+  responsiveness: string | null;
+  billingDate: string | null;
 };
 
 export type CheckinRecord = {
@@ -161,6 +167,18 @@ export function hubFromUnknown(row: Record<string, unknown>): HubRecord | null {
     contractLabel: properties ? propText(properties.Contract) : textValue(row.Contract),
     csmName: properties ? propText(properties.CSM) : textValue(row.CSM),
     driveUrl: safeHttpUrl(properties ? propText(properties["Client Drive"]) : row["Client Drive"]),
+    renewalDate: properties
+      ? dateValue(properties["Renewal Date"]?.date?.start ?? propText(properties["Renewal Date"]))
+      : dateValue(row["date:Renewal Date:start"] ?? row["Renewal Date"]),
+    retainer: properties
+      ? numberValue(properties.Retainer?.number ?? propText(properties.Retainer))
+      : numberValue(row.Retainer),
+    upsellAmount: properties
+      ? numberValue(properties.Upsells?.number ?? propText(properties.Upsells))
+      : numberValue(row.Upsells),
+    upgraded: properties ? propText(properties.Upgraded) : textValue(row.Upgraded),
+    responsiveness: properties ? propText(properties.Responsiveness) : textValue(row.Responsiveness),
+    billingDate: properties ? propText(properties["Billing Date"]) : textValue(row["Billing Date"]),
   };
 }
 

@@ -1,5 +1,7 @@
+import { fathomError, highlevelError, readApiBody, slackError, stripeError } from "./api-read";
 import { insertRows, sql, transaction } from "./db";
-import { matchClientLabel, matchClientName } from "./names";
+import { decodeHtmlEntities, matchClientLabel, matchClientName, matchStripeClient } from "./names";
+import { latestScheduledSlot } from "./schedule";
 import { listSourceStates, type SourceId } from "./sources";
 import { syncNotionLive } from "./store";
 import { syncMeta } from "./meta-sync";
@@ -156,13 +158,14 @@ async function refreshFathom(): Promise<JobResult> {
       cache: "no-store",
       signal: timeout(),
     });
-    const body = (await response.json()) as {
+    const parsed = await readApiBody(response);
+    const body = (parsed.json ?? {}) as {
       items?: Record<string, unknown>[];
       meetings?: Record<string, unknown>[];
       next_cursor?: string | null;
       message?: string;
     };
-    if (!response.ok) throw new Error(body.message || `Fathom request failed (${response.status})`);
+    if (!response.ok) throw new Error(fathomError(response.status, parsed.json, parsed.text));
     meetings.push(...(body.items ?? body.meetings ?? []));
     cursor = body.next_cursor ?? undefined;
     if (!cursor) break;
@@ -210,24 +213,46 @@ async function twoChat(path: string): Promise<Record<string, unknown>> {
   return body;
 }
 
-type WhatsAppMessage = { text: string | null; at: string | null; viaApi: boolean; sender: string; pushname: string };
+type WhatsAppMessage = { id: string; text: string | null; at: string | null; viaApi: boolean; sender: string; pushname: string };
 
-function whatsAppMessage(raw: Record<string, unknown>): WhatsAppMessage {
-  const payload = (raw.message ?? {}) as { text?: unknown };
+function whatsAppMessage(raw: Record<string, unknown>, index: number): WhatsAppMessage {
+  const payload = (raw.message ?? {}) as { text?: unknown; media?: { type?: unknown } };
   const participant = (raw.participant ?? {}) as { phone_number?: unknown; pushname?: unknown };
+  const at = typeof raw.created_at === "string" ? raw.created_at : null;
+  const media = payload && typeof payload === "object" ? (payload as { media?: { type?: unknown } }).media : null;
+  const text = typeof payload.text === "string" && payload.text.trim()
+    ? decodeHtmlEntities(payload.text).slice(0, 500)
+    : typeof media?.type === "string"
+      ? media.type
+      : null;
   return {
-    text: typeof payload.text === "string" ? payload.text.slice(0, 280) : null,
-    at: typeof raw.created_at === "string" ? raw.created_at : null,
+    id: String(raw.uuid ?? raw.id ?? `${at ?? "message"}-${index}`),
+    text,
+    at,
     viaApi: raw.sent_by === "api",
-    sender: String(participant.phone_number ?? "").replace(/\D/g, ""),
+    sender: String(participant.phone_number ?? raw.remote_phone_number ?? "").replace(/\D/g, ""),
     pushname: String(participant.pushname ?? ""),
   };
+}
+
+async function ensureWhatsAppMessages(): Promise<void> {
+  await sql(`create table if not exists whatsapp_messages (
+    id text primary key,
+    thread_id text not null,
+    client_name text,
+    sender text,
+    side text not null,
+    sent_at timestamptz,
+    body text
+  )`);
+  await sql("create index if not exists whatsapp_messages_thread_idx on whatsapp_messages (thread_id, sent_at desc)");
 }
 
 /** Someone who writes in this many different client groups works for CGF. A client is only ever in their own. */
 const STAFF_GROUP_COUNT = 3;
 
 async function refreshWhatsApp(): Promise<JobResult> {
+  await ensureWhatsAppMessages();
   const clients = await clientNames();
   const numbersBody = await twoChat("/open/whatsapp/get-numbers?status=connected&page_number=0&results_per_page=50");
   const numbers = Array.isArray(numbersBody.numbers) ? (numbersBody.numbers as Record<string, unknown>[]) : [];
@@ -250,7 +275,7 @@ async function refreshWhatsApp(): Promise<JobResult> {
     try {
       const body = await twoChat(`/open/whatsapp/groups/messages/${encodeURIComponent(uuid)}?page_number=0`);
       const messages = Array.isArray(body.messages) ? (body.messages as Record<string, unknown>[]) : [];
-      group.messages = messages.map(whatsAppMessage).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+      group.messages = messages.map((message, index) => whatsAppMessage(message, index)).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
     } catch {
       unreadable += 1;
     }
@@ -265,25 +290,53 @@ async function refreshWhatsApp(): Promise<JobResult> {
   }
   for (const [sender, seen] of groupsBySender) if (seen.size >= STAFF_GROUP_COUNT) staff.add(sender);
 
+  const lifecycleByName = new Map(
+    (await sql<{ name: string; lifecycle: string }>("select name, lifecycle from clients where source = 'notion'")).map((row) => [
+      row.name,
+      row.lifecycle,
+    ]),
+  );
   await replaceRows(
     "whatsapp_threads",
     { id: "text", name: "text", client_name: "text", last_message: "text", last_message_at: "timestamptz", waiting_on_us: "boolean" },
     [...groups].map(([uuid, group]) => {
       const latest = group.messages.find((message) => !message.viaApi) ?? group.messages[0];
+      const clientName = matchClientLabel(group.label, clients) ?? group.label;
+      const churned = lifecycleByName.get(clientName) === "churned";
       return {
         id: uuid,
         name: group.name,
-        client_name: matchClientLabel(group.label, clients) ?? group.label,
+        client_name: clientName,
         last_message: latest?.text ?? null,
         last_message_at: latest?.at ?? null,
-        waiting_on_us: Boolean(
-          latest && !latest.viaApi && !staff.has(latest.sender) && !/cgf|cael firth/i.test(latest.pushname),
-        ),
+        waiting_on_us:
+          !churned &&
+          Boolean(latest && !latest.viaApi && !staff.has(latest.sender) && !/cgf|cael firth/i.test(latest.pushname)),
       };
     }),
   );
+  const storedMessages = [...groups].flatMap(([uuid, group]) => {
+    const clientName = matchClientLabel(group.label, clients) ?? group.label;
+    return group.messages.slice(0, 15).map((message) => {
+      const cgf = message.viaApi || staff.has(message.sender) || /cgf|cael firth/i.test(message.pushname);
+      return {
+        id: `${uuid}:${message.id}`,
+        thread_id: uuid,
+        client_name: clientName,
+        sender: message.pushname || (cgf ? "CGF" : "Client"),
+        side: cgf ? "cgf" : "client",
+        sent_at: message.at,
+        body: message.text,
+      };
+    });
+  });
+  await replaceRows(
+    "whatsapp_messages",
+    { id: "text", thread_id: "text", client_name: "text", sender: "text", side: "text", sent_at: "timestamptz", body: "text" },
+    storedMessages,
+  );
   return {
-    message: `${groups.size} client groups loaded.${unreadable ? ` Messages could not be read in ${unreadable}.` : ""}`,
+    message: `${groups.size} client groups loaded. ${storedMessages.length} recent messages stored.${unreadable ? ` Messages could not be read in ${unreadable}.` : ""}`,
     status: unreadable ? "issues" : "ok",
   };
 }
@@ -295,8 +348,9 @@ async function refreshSlack(): Promise<JobResult> {
     cache: "no-store",
       signal: timeout(),
   });
-  const body = (await response.json()) as { ok?: boolean; messages?: Record<string, unknown>[]; error?: string };
-  if (!body.ok) throw new Error(body.error || "Slack request failed");
+  const parsed = await readApiBody(response);
+  const body = (parsed.json ?? {}) as { ok?: boolean; messages?: Record<string, unknown>[]; error?: string };
+  if (!response.ok || !body.ok) throw new Error(slackError(response.status, parsed.json, parsed.text));
   const messages = body.messages ?? [];
   await replaceRows(
     "slack_posts",
@@ -320,9 +374,34 @@ type StripeCharge = {
   paid?: boolean;
   created?: number;
   currency?: string;
-  customer?: string | { name?: string | null; email?: string | null } | null;
+  description?: string | null;
+  customer?: string | { id?: string; name?: string | null; email?: string | null } | null;
   billing_details?: { name?: string | null; email?: string | null };
   receipt_email?: string | null;
+};
+
+type StripeInvoice = {
+  id?: string;
+  status?: string | null;
+  amount_paid?: number;
+  currency?: string;
+  customer?: string | { id?: string; name?: string | null; email?: string | null } | null;
+  customer_name?: string | null;
+  customer_email?: string | null;
+  created?: number;
+  status_transitions?: { paid_at?: number | null };
+};
+
+type StoredPayment = {
+  id: string;
+  client_name: string | null;
+  client_slug: string | null;
+  amount: number;
+  currency: string;
+  paid_at: string;
+  status: string;
+  customer_id: string | null;
+  paid_unix: number;
 };
 
 async function stripeCharges(expandCustomer: boolean): Promise<StripeCharge[]> {
@@ -341,8 +420,9 @@ async function stripeCharges(expandCustomer: boolean): Promise<StripeCharge[]> {
     });
     // A restricted key may read charges but not customers.
     if (response.status === 403 && expandCustomer) return stripeCharges(false);
-    const body = (await response.json()) as { data?: StripeCharge[]; has_more?: boolean; error?: { message?: string } };
-    if (!response.ok) throw new Error(body.error?.message || `Stripe request failed (${response.status})`);
+    const parsed = await readApiBody(response);
+    const body = (parsed.json ?? {}) as { data?: StripeCharge[]; has_more?: boolean; error?: { message?: string } };
+    if (!response.ok) throw new Error(stripeError(response.status, parsed.json, parsed.text, key));
     const rows = body.data ?? [];
     charges.push(...rows);
     startingAfter = rows.at(-1)?.id;
@@ -351,17 +431,65 @@ async function stripeCharges(expandCustomer: boolean): Promise<StripeCharge[]> {
   return charges;
 }
 
+async function stripeInvoices(): Promise<StripeInvoice[]> {
+  const key = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
+  const invoices: StripeInvoice[] = [];
+  let startingAfter: string | undefined;
+  for (let page = 0; page < 5; page += 1) {
+    const url = new URL("https://api.stripe.com/v1/invoices");
+    url.searchParams.set("limit", "100");
+    url.searchParams.set("status", "paid");
+    if (startingAfter) url.searchParams.set("starting_after", startingAfter);
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${key}` },
+      cache: "no-store",
+      signal: timeout(),
+    });
+    const parsed = await readApiBody(response);
+    const body = (parsed.json ?? {}) as { data?: StripeInvoice[]; has_more?: boolean };
+    if (!response.ok) throw new Error(stripeError(response.status, parsed.json, parsed.text, key));
+    const rows = body.data ?? [];
+    invoices.push(...rows);
+    startingAfter = rows.at(-1)?.id;
+    if (!body.has_more || !startingAfter) break;
+  }
+  return invoices;
+}
+
+function stripeCustomerId(customer: StripeCharge["customer"] | StripeInvoice["customer"]): string | null {
+  if (!customer) return null;
+  if (typeof customer === "string") return customer;
+  return customer.id ?? null;
+}
+
+function invoiceCoveredByCharge(invoice: StoredPayment, charges: StoredPayment[]): boolean {
+  return charges.some((charge) => {
+    const sameCustomer = Boolean(invoice.customer_id && charge.customer_id && invoice.customer_id === charge.customer_id);
+    const sameClient = Boolean(invoice.client_slug && charge.client_slug && invoice.client_slug === charge.client_slug);
+    if (!sameCustomer && !sameClient) return false;
+    if (charge.currency !== invoice.currency) return false;
+    if (Math.abs(charge.amount - invoice.amount) > 0.009) return false;
+    return Math.abs(charge.paid_unix - invoice.paid_unix) <= 3 * 86400;
+  });
+}
+
 async function refreshStripe(): Promise<JobResult> {
   const names = await clientNames();
   const slugs = new Map(
     (await sql<{ name: string; slug: string }>("select name, slug from clients where source = 'notion'")).map((row) => [row.name, row.slug]),
   );
-  const payments = (await stripeCharges(true)).flatMap((charge) => {
+  const charges = (await stripeCharges(true)).flatMap((charge) => {
     const amount = (Number(charge.amount_captured ?? charge.amount ?? 0) - Number(charge.amount_refunded ?? 0)) / 100;
     if (!charge.paid || amount <= 0) return [];
     const customer = charge.customer && typeof charge.customer === "object" ? charge.customer : null;
+    const matched = matchStripeClient(
+      {
+        names: [customer?.name, charge.billing_details?.name, charge.description],
+        emails: [customer?.email, charge.billing_details?.email, charge.receipt_email],
+      },
+      names,
+    );
     const label = customer?.name || charge.billing_details?.name || customer?.email || charge.receipt_email || null;
-    const matched = matchClientLabel(label, names);
     return [
       {
         id: charge.id ?? crypto.randomUUID(),
@@ -371,13 +499,57 @@ async function refreshStripe(): Promise<JobResult> {
         currency: (charge.currency ?? "cad").toUpperCase(),
         paid_at: new Date((charge.created ?? 0) * 1000).toISOString(),
         status: "paid",
+        customer_id: stripeCustomerId(charge.customer),
+        paid_unix: charge.created ?? 0,
       },
     ];
   });
+  let invoiceRows: StripeInvoice[] = [];
+  let invoiceNote = "";
+  try {
+    invoiceRows = await stripeInvoices();
+  } catch (error) {
+    invoiceNote = error instanceof Error ? ` Paid invoices could not be read: ${error.message}` : " Paid invoices could not be read.";
+  }
+  const invoices = invoiceRows.flatMap((invoice) => {
+    const amount = Number(invoice.amount_paid ?? 0) / 100;
+    if (invoice.status !== "paid" || amount <= 0) return [];
+    const customer = invoice.customer && typeof invoice.customer === "object" ? invoice.customer : null;
+    const matched = matchStripeClient(
+      {
+        names: [invoice.customer_name, customer?.name],
+        emails: [invoice.customer_email, customer?.email],
+      },
+      names,
+    );
+    const paidUnix = invoice.status_transitions?.paid_at ?? invoice.created ?? 0;
+    return [
+      {
+        id: invoice.id ?? crypto.randomUUID(),
+        client_name: matched ?? invoice.customer_name ?? customer?.name ?? null,
+        client_slug: matched ? slugs.get(matched) ?? null : null,
+        amount,
+        currency: (invoice.currency ?? "cad").toUpperCase(),
+        paid_at: new Date(paidUnix * 1000).toISOString(),
+        status: "paid",
+        customer_id: stripeCustomerId(invoice.customer),
+        paid_unix: paidUnix,
+      },
+    ];
+  });
+  const payments = [...charges, ...invoices.filter((invoice) => !invoiceCoveredByCharge(invoice, charges))];
   await replaceRows(
     "stripe_client_payments",
     { id: "text", client_name: "text", client_slug: "text", amount: "numeric", currency: "text", paid_at: "timestamptz", status: "text" },
-    payments,
+    payments.map((payment) => ({
+      id: payment.id,
+      client_name: payment.client_name,
+      client_slug: payment.client_slug,
+      amount: payment.amount,
+      currency: payment.currency,
+      paid_at: payment.paid_at,
+      status: payment.status,
+    })),
   );
   const totals: Record<string, number> = {};
   for (const payment of payments) totals[payment.currency] = (totals[payment.currency] ?? 0) + payment.amount;
@@ -387,35 +559,96 @@ async function refreshStripe(): Promise<JobResult> {
      on conflict (key) do update set value = excluded.value, updated_at = now()`,
     [JSON.stringify({ count: payments.length, totals })],
   );
-  return { message: "Recent payments loaded." };
+  return { message: `Recent payments loaded.${invoiceNote}`, status: invoiceNote ? "issues" : "ok" };
 }
 
-async function highlevel(path: string): Promise<Record<string, unknown>> {
+async function highlevelCall(path: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown>; text: string }> {
   const key = process.env.HIGHLEVEL_API_KEY?.trim() ?? "";
   const response = await fetch(`https://services.leadconnectorhq.com${path}`, {
     headers: { Authorization: `Bearer ${key}`, Version: "2021-07-28", Accept: "application/json" },
     cache: "no-store",
-      signal: timeout(),
+    signal: timeout(),
   });
-  const body = (await response.json()) as Record<string, unknown> & { message?: string; error?: string };
-  if (!response.ok) throw new Error(body.message || body.error || `HighLevel request failed (${response.status})`);
-  return body;
+  const parsed = await readApiBody(response);
+  return { ok: response.ok, status: response.status, body: parsed.json ?? {}, text: parsed.text };
+}
+
+async function highlevel(path: string): Promise<Record<string, unknown>> {
+  const result = await highlevelCall(path);
+  if (!result.ok) throw new Error(highlevelError(result.status, result.body, result.text));
+  return result.body;
+}
+
+/** Location-scoped private tokens cannot call /locations/search. Read the location that token can open. */
+const CGF_MEDIA_LOCATION_ID = "gBlrzcrK7EKqScfdG5AJ";
+
+function locationIdFromToken(token: string): string | null {
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as { locationId?: unknown; location_id?: unknown };
+    const id = payload.locationId ?? payload.location_id;
+    return typeof id === "string" && id.trim() ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readOwnLocation(): Promise<{ id: string; name: string } | null> {
+  const token = process.env.HIGHLEVEL_API_KEY?.trim() ?? "";
+  const candidates = [locationIdFromToken(token), CGF_MEDIA_LOCATION_ID].filter((id): id is string => Boolean(id));
+  for (const id of [...new Set(candidates)]) {
+    const result = await highlevelCall(`/locations/${encodeURIComponent(id)}`);
+    if (!result.ok) continue;
+    const location = (result.body.location ?? result.body) as Record<string, unknown>;
+    const name = String(location.name ?? "");
+    const locationId = String(location.id ?? id);
+    if (locationId && name) return { id: locationId, name };
+  }
+  return null;
 }
 
 async function refreshHighLevel(): Promise<JobResult> {
   const clients = await clientNames();
   const locations: { id: string; name: string }[] = [];
-  let skip = 0;
-  for (let page = 0; page < 10; page += 1) {
-    const body = await highlevel(`/locations/search?limit=100&skip=${skip}`);
-    const rows = Array.isArray(body.locations) ? (body.locations as Record<string, unknown>[]) : [];
-    for (const row of rows) {
-      const id = String(row.id ?? row.locationId ?? "");
-      const name = String(row.name ?? "");
-      if (id && name) locations.push({ id, name });
+  const search = await highlevelCall("/locations/search?limit=100&skip=0");
+  if (!search.ok && (search.status === 403 || /forbidden/i.test(String(search.body.message ?? "")))) {
+    const own = await readOwnLocation();
+    if (!own) {
+      throw new Error(
+        `HighLevel refused the location list (HTTP ${search.status}). This key cannot list client locations, and its own location could not be read. An agency-level key is needed.`,
+      );
     }
-    if (rows.length < 100) break;
-    skip += rows.length;
+    if (/cgf media/i.test(own.name)) {
+      await replaceRows(
+        "calendar_events",
+        { id: "text", title: "text", client_name: "text", starts_at: "timestamptz", source: "text" },
+        [],
+        "source = 'highlevel'",
+      );
+      return {
+        status: "issues",
+        message:
+          "This HighLevel key can only read CGF Media's own location. Client appointments were left empty. An agency-level key is needed to read client subaccounts.",
+      };
+    }
+    locations.push(own);
+  } else if (!search.ok) {
+    throw new Error(highlevelError(search.status, search.body, search.text));
+  } else {
+    let skip = 0;
+    let body = search.body;
+    for (let page = 0; page < 10; page += 1) {
+      const rows = Array.isArray(body.locations) ? (body.locations as Record<string, unknown>[]) : [];
+      for (const row of rows) {
+        const id = String(row.id ?? row.locationId ?? "");
+        const name = String(row.name ?? "");
+        if (id && name) locations.push({ id, name });
+      }
+      if (rows.length < 100) break;
+      skip += rows.length;
+      body = await highlevel(`/locations/search?limit=100&skip=${skip}`);
+    }
   }
   const start = Date.now() - 7 * 86400000;
   const end = Date.now() + 60 * 86400000;
@@ -465,10 +698,12 @@ const HOUR_MS = 60 * 60 * 1000;
 
 function isDue(row: HealthRow | undefined): boolean {
   if (!row) return true;
+  const slot = latestScheduledSlot();
+  const lastSuccess = row.last_success_at ? new Date(row.last_success_at).getTime() : 0;
+  if (lastSuccess < slot.at.getTime()) return true;
   const sinceUpdate = Date.now() - new Date(row.updated_at).getTime();
-  if (row.status === "ok") return sinceUpdate > 20 * HOUR_MS;
   if (row.status === "error" || row.status === "issues") return sinceUpdate > HOUR_MS;
-  return true;
+  return false;
 }
 
 async function dueSources(): Promise<SourceId[]> {

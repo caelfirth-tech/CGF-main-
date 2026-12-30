@@ -1,7 +1,8 @@
 import { sql } from "./db";
 import { addDays, yesterdayInZone } from "./format";
+import { campaignNameIsCgf } from "./cgf";
 import { cplHealth } from "./health";
-import { EXCLUDED_META_ACCOUNT_IDS } from "./names";
+import { HIDDEN_META_ACCOUNT_IDS } from "./names";
 import { ensureSeeded } from "./seed";
 import { accountStats } from "./store";
 import { assignTiers, isConsolidated, type TieredAd } from "./tiers";
@@ -41,6 +42,7 @@ type ClientDb = {
   checkin_at: string | Date | null;
   checkin_status: string | null;
   client_code: string | null;
+  launch_date: string | Date | null;
 };
 
 type AccountDb = {
@@ -112,7 +114,18 @@ function mapClient(row: ClientDb): ClientRow {
     checkinAt: row.checkin_at ? isoDate(row.checkin_at) : null,
     checkinStatus: row.checkin_status,
     clientCode: row.client_code,
+    launchDate: row.launch_date ? isoDate(row.launch_date) : null,
   };
+}
+
+function cgfLaunchDate(value: string | null): string | null {
+  if (!value || value < "2010-01-01") return null;
+  return value;
+}
+
+function sinceLaunch<T extends { date: string }>(rows: T[], launchDate: string | null): T[] {
+  const start = cgfLaunchDate(launchDate);
+  return start ? rows.filter((row) => row.date >= start) : rows;
 }
 
 function mapAccount(row: AccountDb): AccountRow {
@@ -148,6 +161,8 @@ function mapInsight(row: InsightDb): DailyRow {
 
 export async function ready(): Promise<void> {
   await ensureSeeded();
+  const { startSyncScheduler } = await import("./scheduler");
+  startSyncScheduler();
 }
 
 export async function getSyncInfo(): Promise<SyncInfo> {
@@ -180,13 +195,15 @@ export async function getSyncInfo(): Promise<SyncInfo> {
 export async function listClients(): Promise<ClientRow[]> {
   await ready();
   const rows = await sql<ClientDb>("select * from clients order by name");
-  return rows.map(mapClient);
+  return rows
+    .map(mapClient)
+    .filter((client) => client.lifecycle !== "unmatched" && !/dont use/i.test(client.name));
 }
 
 export async function listAccounts(): Promise<AccountRow[]> {
   await ready();
   const rows = await sql<AccountDb>("select * from ad_accounts order by name");
-  return rows.map(mapAccount).filter((account) => !EXCLUDED_META_ACCOUNT_IDS.has(account.metaAccountId));
+  return rows.map(mapAccount).filter((account) => !HIDDEN_META_ACCOUNT_IDS.has(account.metaAccountId));
 }
 
 async function loadInsights(grain: string, accountIds: string[], start: string, end: string): Promise<DailyRow[]> {
@@ -303,15 +320,22 @@ export async function getReportsPayload(): Promise<ReportsPayload> {
       .at(-1)!;
     const start = addDays(windowEnd, -364);
     const accountIds = clientAccounts.map((account) => account.id);
-    const [accountDays, campaigns] = await Promise.all([
+    const [accountDaysRaw, campaigns] = await Promise.all([
       loadInsights("account", accountIds, start, windowEnd),
-      sql<{ id: string; account_id: string; status: string }>(
-        `select id, account_id, status from campaigns where account_id = any($1::text[])`,
+      sql<{ id: string; account_id: string; status: string; name: string }>(
+        `select id, account_id, status, name from campaigns where account_id = any($1::text[])`,
         [accountIds],
       ),
     ]);
+    const cgfIds = new Set(campaigns.filter((campaign) => campaignNameIsCgf(campaign.name)).map((campaign) => campaign.id));
+    const campaignDaysRaw = await loadInsights("campaign", accountIds, start, windowEnd);
+    const accountDays = cgfIds.size > 0
+      ? campaignDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+      : sinceLaunch(accountDaysRaw, client.launchDate);
     const pausedIds = new Set(campaigns.filter((c) => c.status !== "ACTIVE").map((c) => c.id));
-    const campaignDays = await loadInsights("campaign", accountIds, addDays(windowEnd, -29), windowEnd);
+    const campaignDays = (cgfIds.size > 0
+      ? campaignDaysRaw.filter((row) => row.date >= addDays(windowEnd, -29) && row.campaignId != null && cgfIds.has(row.campaignId))
+      : sinceLaunch(campaignDaysRaw.filter((row) => row.date >= addDays(windowEnd, -29)), client.launchDate));
     const pausedSpend30 = sumRows(
       campaignDays.filter((row) => row.campaignId && pausedIds.has(row.campaignId)),
     ).spend;
@@ -361,7 +385,9 @@ export async function getReportsPayload(): Promise<ReportsPayload> {
     unmatched,
     noSpend,
     noAccount,
-    jump: clients.map((client) => ({ slug: client.slug, name: client.name })),
+    jump: clients
+      .filter((client) => client.lifecycle !== "unmatched")
+      .map((client) => ({ slug: client.slug, name: client.name })),
   };
 }
 
@@ -401,7 +427,11 @@ export async function getAgencyBlocks(): Promise<AgencyBlock[]> {
     const windowEnd = cards.map((card) => card.windowEnd).sort().at(-1) ?? yesterdayInZone("America/Toronto");
     const accountIds = cards.flatMap((card) => card.accounts.map((account) => account.id));
     const start = addDays(windowEnd, -364);
-    const accountDays = await loadInsights("account", accountIds, start, windowEnd);
+    const launchByAccount = new Map(cards.flatMap((card) => card.accounts.map((account) => [account.id, card.client.launchDate] as const)));
+    const accountDays = (await loadInsights("account", accountIds, start, windowEnd)).filter((row) => {
+      const launch = launchByAccount.get(row.accountId);
+      return !launch || launch < "2010-01-01" || row.date >= launch;
+    });
     const bounds = windowBounds(windowEnd);
     const windows = {
       max: metricsFor("max", "Max", bounds.max.start, bounds.max.end, accountDays),
@@ -428,8 +458,14 @@ export async function getAgencyBlocks(): Promise<AgencyBlock[]> {
       health: card.health,
       target: card.client.cplTargetHigh,
     }));
-    const campaignDays = await loadInsights("campaign", accountIds, bounds["7d"].start, bounds["7d"].end);
-    const adDays = await loadInsights("ad", accountIds, bounds["7d"].start, bounds["7d"].end);
+    const campaignDays = (await loadInsights("campaign", accountIds, bounds["7d"].start, bounds["7d"].end)).filter((row) => {
+      const launch = launchByAccount.get(row.accountId);
+      return !launch || launch < "2010-01-01" || row.date >= launch;
+    });
+    const adDays = (await loadInsights("ad", accountIds, bounds["7d"].start, bounds["7d"].end)).filter((row) => {
+      const launch = launchByAccount.get(row.accountId);
+      return !launch || launch < "2010-01-01" || row.date >= launch;
+    });
     const campaignRows = await sql<{ id: string; name: string; account_id: string; status: string }>(
       `select id, name, account_id, status from campaigns where account_id = any($1::text[])`,
       [accountIds],
@@ -555,6 +591,9 @@ export type ClientReport = {
   }[];
   leadSources: { leads: number; form: number; website: number; messaging: number };
   clients: { slug: string; name: string }[];
+  campaignScope: "cgf" | "launch";
+  otherCampaigns: ClientReport["campaignBreakdown"];
+  otherAds: TieredAd[];
 };
 
 export async function getClientReport(slug: string): Promise<ClientReport | null> {
@@ -593,13 +632,16 @@ export async function getClientReport(slug: string): Promise<ClientReport | null
       months: [],
       campaignHistory: [],
       leadSources: { leads: 0, form: 0, website: 0, messaging: 0 },
-      clients: clients.map((row) => ({ slug: row.slug, name: row.name })),
+      clients: clients.filter((row) => row.lifecycle !== "unmatched").map((row) => ({ slug: row.slug, name: row.name })),
+      campaignScope: "launch",
+      otherCampaigns: [],
+      otherAds: [],
     };
   }
   const windowEnd = accounts.map((account) => yesterdayInZone(account.timezone)).sort().at(-1)!;
   const accountIds = accounts.map((account) => account.id);
   const start = addDays(windowEnd, -364);
-  const [accountDays, campaignDays, adDays, campaignRows, adRows] = await Promise.all([
+  const [accountDaysRaw, campaignDaysRaw, adDaysRaw, campaignRows, adRows] = await Promise.all([
     loadInsights("account", accountIds, start, windowEnd),
     loadInsights("campaign", accountIds, start, windowEnd),
     loadInsights("ad", accountIds, addDays(windowEnd, -29), windowEnd),
@@ -612,6 +654,23 @@ export async function getClientReport(slug: string): Promise<ClientReport | null
       [accountIds],
     ),
   ]);
+  const cgfIds = new Set(campaignRows.filter((campaign) => campaignNameIsCgf(campaign.name)).map((campaign) => campaign.id));
+  const useCgf = cgfIds.size > 0;
+  const accountDays = useCgf
+    ? campaignDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+    : sinceLaunch(accountDaysRaw, client.launchDate);
+  const campaignDays = useCgf
+    ? campaignDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+    : sinceLaunch(campaignDaysRaw, client.launchDate);
+  const adDays = useCgf
+    ? adDaysRaw.filter((row) => row.campaignId != null && cgfIds.has(row.campaignId))
+    : sinceLaunch(adDaysRaw, client.launchDate);
+  const otherCampaignDays = useCgf
+    ? campaignDaysRaw.filter((row) => row.campaignId == null || !cgfIds.has(row.campaignId))
+    : [];
+  const otherAdDays = useCgf
+    ? adDaysRaw.filter((row) => row.campaignId == null || !cgfIds.has(row.campaignId))
+    : [];
   const bounds = windowBounds(windowEnd);
   const windows = (["max", "30d", "14d", "7d", "yesterday"] as const).map((key) =>
     metricsFor(key, bounds[key].label, bounds[key].start, bounds[key].end, accountDays),
@@ -799,7 +858,29 @@ export async function getClientReport(slug: string): Promise<ClientReport | null
       website: last30.leadsWebsite,
       messaging: last30.messagingStarts,
     },
-    clients: clients.map((row) => ({ slug: row.slug, name: row.name })),
+    clients: clients.filter((row) => row.lifecycle !== "unmatched").map((row) => ({ slug: row.slug, name: row.name })),
+    campaignScope: useCgf ? "cgf" : "launch",
+    otherCampaigns: otherCampaignDays.length === 0 ? [] : campaignRows
+      .filter((campaign) => !cgfIds.has(campaign.id))
+      .map((campaign) => {
+        const rows = otherCampaignDays.filter((row) => row.entityId === campaign.id && row.date >= bounds["30d"].start && row.date <= windowEnd);
+        const totals = sumRows(rows);
+        const leads = totals.leadsForm + totals.leadsWebsite;
+        return {
+          id: campaign.id,
+          name: campaign.name,
+          status: campaign.status,
+          spend: totals.spend,
+          leads,
+          cpl: leads > 0 ? totals.spend / leads : null,
+          share: 0,
+          topAdShare: 0,
+          concentration: "Spread" as const,
+        };
+      })
+      .filter((campaign) => campaign.spend > 0)
+      .sort((a, b) => b.spend - a.spend),
+    otherAds: otherAdDays.length === 0 ? [] : tierAds(otherAdDays, bounds["30d"].start, windowEnd, adName, campaignName),
   };
 }
 
