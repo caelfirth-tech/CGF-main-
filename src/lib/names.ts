@@ -90,6 +90,52 @@ export function matchClientLabel(label: string | null, clients: string[]): strin
   return byInitials.length === 1 ? byInitials[0] : null;
 }
 
+const GENERIC_EMAIL_DOMAINS = new Set(["gmail", "googlemail", "outlook", "hotmail", "yahoo", "icloud", "me", "live", "cgfmediaco"]);
+
+function compactName(value: string): string {
+  return normalizeName(value).replace(/\s+/g, "");
+}
+
+function uniqueClientToken(label: string | null, clients: string[]): string | null {
+  if (!label) return null;
+  const tokens = normalizeName(label).split(" ").filter((token) => token.length >= 6);
+  const hits = new Set<string>();
+  for (const token of tokens) {
+    const matched = clients.filter((name) => normalizeName(name).split(" ").includes(token));
+    if (matched.length === 1) hits.add(matched[0]);
+  }
+  return hits.size === 1 ? [...hits][0] : null;
+}
+
+function matchClientEmail(email: string | null, clients: string[]): string | null {
+  if (!email || !email.includes("@")) return null;
+  const domain = email.split("@")[1]?.toLowerCase() ?? "";
+  const root = domain.replace(/\.(com|ca|net|org|co)$/i, "").replace(/\./g, "");
+  if (!root || GENERIC_EMAIL_DOMAINS.has(root)) return null;
+  const compactRoot = compactName(root);
+  const hits = clients.filter((name) => {
+    const compact = compactName(name);
+    return compact.length >= 8 && (compactRoot === compact || compactRoot.includes(compact) || compact.includes(compactRoot));
+  });
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/** Match a Stripe customer, invoice, or charge to one Notion client. */
+export function matchStripeClient(
+  input: { names?: Array<string | null | undefined>; emails?: Array<string | null | undefined> },
+  clients: string[],
+): string | null {
+  for (const name of input.names ?? []) {
+    const hit = matchClientLabel(name ?? null, clients) ?? uniqueClientToken(name ?? null, clients);
+    if (hit) return hit;
+  }
+  for (const email of input.emails ?? []) {
+    const hit = matchClientEmail(email ?? null, clients);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 export function slugify(name: string): string {
   return (
     normalizeName(name)

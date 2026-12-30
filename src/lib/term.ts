@@ -113,7 +113,9 @@ export function buildTerm(input: {
     const day = Math.min(length, elapsed + 1);
     daysLeft = daysBetween(today, end);
     dayLabel = daysLeft < 0 ? `Day ${length} of ${length}` : `Day ${day} of ${length}`;
-    daysLeftLabel = daysLeft < 0 ? `${Math.abs(daysLeft)} days past the end` : `${daysLeft} days left`;
+    daysLeftLabel = daysLeft < 0
+      ? `${Math.abs(daysLeft)} day${Math.abs(daysLeft) === 1 ? "" : "s"} past the end`
+      : `${daysLeft} day${daysLeft === 1 ? "" : "s"} left`;
     percent = Math.max(0, Math.min(100, Math.round((elapsed / length) * 100)));
     if (daysLeft >= 0 && daysLeft <= 7) endingFlag = "high";
     else if (daysLeft >= 8 && daysLeft <= 21) endingFlag = "medium";
@@ -134,7 +136,7 @@ export function buildTerm(input: {
     percent,
     monthNumber,
     endingFlag,
-    adsLaunched: spend,
+    adsLaunched: spend ?? launch,
   };
 }
 

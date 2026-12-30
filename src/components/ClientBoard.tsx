@@ -101,7 +101,7 @@ function ClientCard({ client, onOpen }: { client: BoardClient; onOpen: () => voi
           <div><span className="kicker">Through term</span><b>{client.term.percent == null ? (client.term.ongoing ? "Ongoing" : "Not recorded") : `${client.term.percent}%`}</b></div>
           <div><span className="kicker">Deal type</span><b>{client.dealType}</b></div>
           <div><span className="kicker">Last paid</span><b>{client.lastPaid ?? "Not recorded"}</b></div>
-          <div><span className="kicker">Ads launched</span><b>{client.term.adsLaunched ?? "Not yet"}</b></div>
+          <div><span className="kicker">Ads launched</span><b>{client.adsLaunchedLabel}</b></div>
         </div>
         {client.term.percent != null ? <div className="term-bar"><i style={{ width: `${client.term.percent}%` }} /></div> : null}
         {client.term.endingFlag ? <p className={`note ${client.term.endingFlag === "high" ? "flag-high" : "flag-medium"}`}>{client.term.endingFlag === "high" ? "Program ends within 7 days." : "Program ends within 21 days."}</p> : null}

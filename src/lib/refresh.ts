@@ -1,6 +1,6 @@
 import { fathomError, highlevelError, readApiBody, slackError, stripeError } from "./api-read";
 import { insertRows, sql, transaction } from "./db";
-import { decodeHtmlEntities, matchClientLabel, matchClientName } from "./names";
+import { decodeHtmlEntities, matchClientLabel, matchClientName, matchStripeClient } from "./names";
 import { latestScheduledSlot } from "./schedule";
 import { listSourceStates, type SourceId } from "./sources";
 import { syncNotionLive } from "./store";
@@ -216,23 +216,43 @@ async function twoChat(path: string): Promise<Record<string, unknown>> {
 type WhatsAppMessage = { id: string; text: string | null; at: string | null; viaApi: boolean; sender: string; pushname: string };
 
 function whatsAppMessage(raw: Record<string, unknown>, index: number): WhatsAppMessage {
-  const payload = (raw.message ?? {}) as { text?: unknown };
+  const payload = (raw.message ?? {}) as { text?: unknown; media?: { type?: unknown } };
   const participant = (raw.participant ?? {}) as { phone_number?: unknown; pushname?: unknown };
   const at = typeof raw.created_at === "string" ? raw.created_at : null;
+  const media = payload && typeof payload === "object" ? (payload as { media?: { type?: unknown } }).media : null;
+  const text = typeof payload.text === "string" && payload.text.trim()
+    ? decodeHtmlEntities(payload.text).slice(0, 500)
+    : typeof media?.type === "string"
+      ? media.type
+      : null;
   return {
     id: String(raw.uuid ?? raw.id ?? `${at ?? "message"}-${index}`),
-    text: typeof payload.text === "string" ? decodeHtmlEntities(payload.text).slice(0, 500) : null,
+    text,
     at,
     viaApi: raw.sent_by === "api",
-    sender: String(participant.phone_number ?? "").replace(/\D/g, ""),
+    sender: String(participant.phone_number ?? raw.remote_phone_number ?? "").replace(/\D/g, ""),
     pushname: String(participant.pushname ?? ""),
   };
+}
+
+async function ensureWhatsAppMessages(): Promise<void> {
+  await sql(`create table if not exists whatsapp_messages (
+    id text primary key,
+    thread_id text not null,
+    client_name text,
+    sender text,
+    side text not null,
+    sent_at timestamptz,
+    body text
+  )`);
+  await sql("create index if not exists whatsapp_messages_thread_idx on whatsapp_messages (thread_id, sent_at desc)");
 }
 
 /** Someone who writes in this many different client groups works for CGF. A client is only ever in their own. */
 const STAFF_GROUP_COUNT = 3;
 
 async function refreshWhatsApp(): Promise<JobResult> {
+  await ensureWhatsAppMessages();
   const clients = await clientNames();
   const numbersBody = await twoChat("/open/whatsapp/get-numbers?status=connected&page_number=0&results_per_page=50");
   const numbers = Array.isArray(numbersBody.numbers) ? (numbersBody.numbers as Record<string, unknown>[]) : [];
@@ -316,7 +336,7 @@ async function refreshWhatsApp(): Promise<JobResult> {
     storedMessages,
   );
   return {
-    message: `${groups.size} client groups loaded.${unreadable ? ` Messages could not be read in ${unreadable}.` : ""}`,
+    message: `${groups.size} client groups loaded. ${storedMessages.length} recent messages stored.${unreadable ? ` Messages could not be read in ${unreadable}.` : ""}`,
     status: unreadable ? "issues" : "ok",
   };
 }
@@ -354,9 +374,34 @@ type StripeCharge = {
   paid?: boolean;
   created?: number;
   currency?: string;
-  customer?: string | { name?: string | null; email?: string | null } | null;
+  description?: string | null;
+  customer?: string | { id?: string; name?: string | null; email?: string | null } | null;
   billing_details?: { name?: string | null; email?: string | null };
   receipt_email?: string | null;
+};
+
+type StripeInvoice = {
+  id?: string;
+  status?: string | null;
+  amount_paid?: number;
+  currency?: string;
+  customer?: string | { id?: string; name?: string | null; email?: string | null } | null;
+  customer_name?: string | null;
+  customer_email?: string | null;
+  created?: number;
+  status_transitions?: { paid_at?: number | null };
+};
+
+type StoredPayment = {
+  id: string;
+  client_name: string | null;
+  client_slug: string | null;
+  amount: number;
+  currency: string;
+  paid_at: string;
+  status: string;
+  customer_id: string | null;
+  paid_unix: number;
 };
 
 async function stripeCharges(expandCustomer: boolean): Promise<StripeCharge[]> {
@@ -386,17 +431,65 @@ async function stripeCharges(expandCustomer: boolean): Promise<StripeCharge[]> {
   return charges;
 }
 
+async function stripeInvoices(): Promise<StripeInvoice[]> {
+  const key = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
+  const invoices: StripeInvoice[] = [];
+  let startingAfter: string | undefined;
+  for (let page = 0; page < 5; page += 1) {
+    const url = new URL("https://api.stripe.com/v1/invoices");
+    url.searchParams.set("limit", "100");
+    url.searchParams.set("status", "paid");
+    if (startingAfter) url.searchParams.set("starting_after", startingAfter);
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${key}` },
+      cache: "no-store",
+      signal: timeout(),
+    });
+    const parsed = await readApiBody(response);
+    const body = (parsed.json ?? {}) as { data?: StripeInvoice[]; has_more?: boolean };
+    if (!response.ok) throw new Error(stripeError(response.status, parsed.json, parsed.text, key));
+    const rows = body.data ?? [];
+    invoices.push(...rows);
+    startingAfter = rows.at(-1)?.id;
+    if (!body.has_more || !startingAfter) break;
+  }
+  return invoices;
+}
+
+function stripeCustomerId(customer: StripeCharge["customer"] | StripeInvoice["customer"]): string | null {
+  if (!customer) return null;
+  if (typeof customer === "string") return customer;
+  return customer.id ?? null;
+}
+
+function invoiceCoveredByCharge(invoice: StoredPayment, charges: StoredPayment[]): boolean {
+  return charges.some((charge) => {
+    const sameCustomer = Boolean(invoice.customer_id && charge.customer_id && invoice.customer_id === charge.customer_id);
+    const sameClient = Boolean(invoice.client_slug && charge.client_slug && invoice.client_slug === charge.client_slug);
+    if (!sameCustomer && !sameClient) return false;
+    if (charge.currency !== invoice.currency) return false;
+    if (Math.abs(charge.amount - invoice.amount) > 0.009) return false;
+    return Math.abs(charge.paid_unix - invoice.paid_unix) <= 3 * 86400;
+  });
+}
+
 async function refreshStripe(): Promise<JobResult> {
   const names = await clientNames();
   const slugs = new Map(
     (await sql<{ name: string; slug: string }>("select name, slug from clients where source = 'notion'")).map((row) => [row.name, row.slug]),
   );
-  const payments = (await stripeCharges(true)).flatMap((charge) => {
+  const charges = (await stripeCharges(true)).flatMap((charge) => {
     const amount = (Number(charge.amount_captured ?? charge.amount ?? 0) - Number(charge.amount_refunded ?? 0)) / 100;
     if (!charge.paid || amount <= 0) return [];
     const customer = charge.customer && typeof charge.customer === "object" ? charge.customer : null;
+    const matched = matchStripeClient(
+      {
+        names: [customer?.name, charge.billing_details?.name, charge.description],
+        emails: [customer?.email, charge.billing_details?.email, charge.receipt_email],
+      },
+      names,
+    );
     const label = customer?.name || charge.billing_details?.name || customer?.email || charge.receipt_email || null;
-    const matched = matchClientLabel(label, names);
     return [
       {
         id: charge.id ?? crypto.randomUUID(),
@@ -406,13 +499,57 @@ async function refreshStripe(): Promise<JobResult> {
         currency: (charge.currency ?? "cad").toUpperCase(),
         paid_at: new Date((charge.created ?? 0) * 1000).toISOString(),
         status: "paid",
+        customer_id: stripeCustomerId(charge.customer),
+        paid_unix: charge.created ?? 0,
       },
     ];
   });
+  let invoiceRows: StripeInvoice[] = [];
+  let invoiceNote = "";
+  try {
+    invoiceRows = await stripeInvoices();
+  } catch (error) {
+    invoiceNote = error instanceof Error ? ` Paid invoices could not be read: ${error.message}` : " Paid invoices could not be read.";
+  }
+  const invoices = invoiceRows.flatMap((invoice) => {
+    const amount = Number(invoice.amount_paid ?? 0) / 100;
+    if (invoice.status !== "paid" || amount <= 0) return [];
+    const customer = invoice.customer && typeof invoice.customer === "object" ? invoice.customer : null;
+    const matched = matchStripeClient(
+      {
+        names: [invoice.customer_name, customer?.name],
+        emails: [invoice.customer_email, customer?.email],
+      },
+      names,
+    );
+    const paidUnix = invoice.status_transitions?.paid_at ?? invoice.created ?? 0;
+    return [
+      {
+        id: invoice.id ?? crypto.randomUUID(),
+        client_name: matched ?? invoice.customer_name ?? customer?.name ?? null,
+        client_slug: matched ? slugs.get(matched) ?? null : null,
+        amount,
+        currency: (invoice.currency ?? "cad").toUpperCase(),
+        paid_at: new Date(paidUnix * 1000).toISOString(),
+        status: "paid",
+        customer_id: stripeCustomerId(invoice.customer),
+        paid_unix: paidUnix,
+      },
+    ];
+  });
+  const payments = [...charges, ...invoices.filter((invoice) => !invoiceCoveredByCharge(invoice, charges))];
   await replaceRows(
     "stripe_client_payments",
     { id: "text", client_name: "text", client_slug: "text", amount: "numeric", currency: "text", paid_at: "timestamptz", status: "text" },
-    payments,
+    payments.map((payment) => ({
+      id: payment.id,
+      client_name: payment.client_name,
+      client_slug: payment.client_slug,
+      amount: payment.amount,
+      currency: payment.currency,
+      paid_at: payment.paid_at,
+      status: payment.status,
+    })),
   );
   const totals: Record<string, number> = {};
   for (const payment of payments) totals[payment.currency] = (totals[payment.currency] ?? 0) + payment.amount;
@@ -422,7 +559,7 @@ async function refreshStripe(): Promise<JobResult> {
      on conflict (key) do update set value = excluded.value, updated_at = now()`,
     [JSON.stringify({ count: payments.length, totals })],
   );
-  return { message: "Recent payments loaded." };
+  return { message: `Recent payments loaded.${invoiceNote}`, status: invoiceNote ? "issues" : "ok" };
 }
 
 async function highlevelCall(path: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown>; text: string }> {

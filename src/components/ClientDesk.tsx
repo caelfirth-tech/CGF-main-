@@ -24,7 +24,7 @@ export function ClientDesk({ data, compact }: { data: Desk; compact?: boolean })
           <div><span className="kicker">Progress</span><b>{term.start ? term.dayLabel : "Not started"}</b></div>
           <div><span className="kicker">Days</span><b>{term.start ? term.daysLeftLabel : "Not started"}</b></div>
           <div><span className="kicker">Through term</span><b>{term.percent == null ? (term.ongoing ? "Ongoing" : "Not recorded") : `${term.percent}%`}</b></div>
-          <div><span className="kicker">Ads launched</span><b>{term.adsLaunched ?? "Ads have not launched"}</b></div>
+          <div><span className="kicker">Ads launched</span><b>{client.adsLaunchedLabel === "Not yet" ? "Ads have not launched" : client.adsLaunchedLabel}</b></div>
           <div><span className="kicker">Deal type</span><b>{client.dealType}</b></div>
           <div><span className="kicker">Last paid</span><b>{client.lastPaid ?? "Last paid date is not recorded"}</b></div>
         </div>
@@ -146,7 +146,13 @@ export function ClientDesk({ data, compact }: { data: Desk; compact?: boolean })
           <div className="cash-bar"><i style={{ width: `${cashShare(client.paid, client.owedAmount)}%` }} /></div>
         ) : <p className="note">Paid and owed are not both recorded, so there is no cash bar.</p>}
         <p className="note">{client.billingStatusLabel}. Last paid {client.lastPaid ?? "is not recorded"}. Renewal {client.renewalDate ?? "is not recorded"}. Upsell {client.upsell}.</p>
-        <p className="note">Payment history shows the Notion cash collected, billing status, and last paid date. A separate payment ledger is not loaded.</p>
+        <p className="note">{client.paidNote}</p>
+        {client.payments.length === 0 ? <p className="note">No matched Stripe payment is stored for this client.</p> : client.payments.map((payment) => (
+          <div className="plain-row" key={payment.id}>
+            <strong>{money(payment.amount, payment.currency)}</strong>
+            <span className="note">{payment.paidAt ?? "Date not recorded"}</span>
+          </div>
+        ))}
       </section>
 
       {compact ? (

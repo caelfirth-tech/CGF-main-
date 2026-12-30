@@ -5,7 +5,7 @@ import { ready } from "./queries";
 import { clientHealthScore, nextAction } from "./score";
 import { buildTerm, deskGroup, type TermPlan } from "./term";
 import { sourceConnected } from "./sources";
-import { decodeHtmlEntities, normalizeName } from "./names";
+import { decodeHtmlEntities, matchStripeClient, normalizeName } from "./names";
 import type { Health } from "./types";
 
 export type BoardClient = {
@@ -45,6 +45,9 @@ export type BoardClient = {
   nextTask: string | null;
   openTickets: number;
   latestMeeting: string | null;
+  payments: { id: string; amount: number; currency: string; paidAt: string | null }[];
+  paidNote: string;
+  adsLaunchedLabel: string;
 };
 
 function daysUntil(iso: string | null): number | null {
@@ -123,7 +126,10 @@ export async function getClientBoard() {
       }),
       deskGroup: "Program",
       dealType: "Deal type is not recorded",
-      lastPaid: client.billingDate,
+      lastPaid: activity.payments.get(client.slug)?.[0]?.paidAt ?? client.billingDate,
+      payments: activity.payments.get(client.slug) ?? [],
+      paidNote: paidNote(client.paid, activity.stripeTotals.get(client.slug) ?? 0),
+      adsLaunchedLabel: "Not yet",
       billingStatusLabel: client.billingStatus ?? "Billing status is not recorded",
       whatsapp: activity.whatsapp.get(normalizeName(client.name)) ?? null,
       whatsappNote: activity.whatsappNote,
@@ -136,9 +142,12 @@ export async function getClientBoard() {
 
   for (const row of rows) {
     const client = clients.find((item) => item.slug === row.slug)!;
+    const stripeTotal = activity.stripeTotals.get(row.slug) ?? 0;
+    row.paid = combinedPaid(client.paid, stripeTotal);
+    row.adsLaunchedLabel = row.term.adsLaunched ?? (row.live ? "Live now" : "Not yet");
     row.deskGroup = deskGroup({
       lifecycle: client.lifecycle,
-      paid: client.paid,
+      paid: row.paid,
       billingStatus: client.billingStatus,
       retainer: client.retainer,
       renewalDate: client.renewalDate,
@@ -170,8 +179,9 @@ export async function getClientBoard() {
 }
 
 async function loadActivity() {
+  await ensureWhatsAppMessages();
   const firstSpendRows = await sql<{ slug: string; first_spend: string | Date }>(
-    `select c.slug, min(i.date) as first_spend
+    `select c.slug, min(i.date)::text as first_spend
      from clients c
      join ad_accounts a on a.client_id = c.id
      join insight_daily i on i.account_id = a.id and i.spend > 0
@@ -189,7 +199,7 @@ async function loadActivity() {
          )
        )
      group by c.slug`,
-  ).catch(() => []);
+  );
   const threads = await sql<{ client_name: string | null; last_message: string | null; last_message_at: string | Date | null; waiting_on_us: boolean }>(
     "select client_name, last_message, last_message_at, waiting_on_us from whatsapp_threads",
   ).catch(() => []);
@@ -207,6 +217,17 @@ async function loadActivity() {
   const meetingRows = await sql<{ client_name: string | null; title: string | null; started_at: string | Date | null }>(
     "select client_name, title, started_at from fathom_meetings order by started_at desc nulls last",
   ).catch(() => []);
+  const paymentRows = await sql<{ id: string; client_slug: string | null; client_name: string | null; amount: string | number | null; currency: string | null; paid_at: string | Date | null }>(
+    "select id, client_slug, client_name, amount, currency, paid_at from stripe_client_payments where status = 'paid' order by paid_at desc nulls last",
+  ).catch(() => []);
+  const notionClients = await sql<{ slug: string; name: string }>("select slug, name from clients where source = 'notion'").catch(() => []);
+  const notionNames = notionClients.map((client) => client.name);
+  for (const payment of paymentRows) {
+    if (payment.client_slug) continue;
+    const matched = matchStripeClient({ names: [payment.client_name] }, notionNames);
+    const client = notionClients.find((row) => row.name === matched);
+    if (client) payment.client_slug = client.slug;
+  }
   const health = await sql<{ source: string; message: string | null }>(
     "select source, message from source_health where source in ('whatsapp', 'notion', 'fathom')",
   ).catch(() => []);
@@ -218,7 +239,7 @@ async function loadActivity() {
     if (!key) continue;
     const current = tasks.get(key) ?? { count: 0, next: null };
     current.count += 1;
-    const due = task.due_date ? String(task.due_date).slice(0, 10) : null;
+    const due = isoDay(task.due_date);
     if (!current.next) current.next = due ? `${task.title} · due ${due}` : task.title;
     tasks.set(key, current);
   }
@@ -259,7 +280,9 @@ async function loadActivity() {
   }
   const whatsappHealth = health.find((row) => row.source === "whatsapp")?.message;
   return {
-    firstSpend: new Map(firstSpendRows.map((row) => [row.slug, String(row.first_spend).slice(0, 10)])),
+    firstSpend: new Map(firstSpendRows.map((row) => [row.slug, isoDay(row.first_spend)]).filter((entry): entry is [string, string] => Boolean(entry[1]))),
+    stripeTotals: stripeTotalsFrom(paymentRows),
+    payments: paymentsBySlug(paymentRows),
     whatsapp,
     whatsappNote: sourceConnected("whatsapp")
       ? whatsappHealth ?? "WhatsApp conversation history has not been stored yet."
@@ -391,7 +414,8 @@ export async function getTrendBoard() {
       }),
     ];
     const usable = days.filter((row) => {
-      const date = String(row.date).slice(0, 10);
+      const date = isoDay(row.date);
+      if (!date) return false;
       if (cgfByAccount.has(row.account_id)) return true;
       const launch = launchByAccount.get(row.account_id);
       return !launch || launch < "2010-01-01" || date >= launch;
@@ -425,7 +449,8 @@ function bucket(
 ) {
   const map = new Map<string, { spend: number; leads: number }>();
   for (const row of rows) {
-    const date = String(row.date).slice(0, 10);
+    const date = isoDay(row.date);
+    if (!date) continue;
     const key = grain === "month" ? date.slice(0, 7) : weekStart(date);
     const current = map.get(key) ?? { spend: 0, leads: 0 };
     current.spend += Number(row.spend ?? 0);
@@ -476,14 +501,20 @@ export async function getClientQuick(slug: string) {
     "select id, title, status, assignee, due_date from notion_tasks where client_name ilike $1 order by due_date nulls last, title limit 12",
     [client.name],
   );
-  const whatsapp = await sql<{ last_message: string | null; waiting_on_us: boolean }>(
-    "select last_message, waiting_on_us from whatsapp_threads where client_name ilike $1 limit 1",
-    [client.name],
+  await ensureWhatsAppMessages();
+  const threadRows = await sql<{ client_name: string | null; last_message: string | null; waiting_on_us: boolean }>(
+    "select client_name, last_message, waiting_on_us from whatsapp_threads",
   );
-  const conversation = await sql<{ id: string; sender: string | null; side: string; sent_at: string | Date | null; body: string | null }>(
-    "select id, sender, side, sent_at, body from whatsapp_messages where client_name ilike $1 order by sent_at desc nulls last limit 15",
-    [client.name],
-  ).catch(() => []);
+  const whatsapp = threadRows.filter((row) => normalizeName(row.client_name ?? "") === normalizeName(client.name)).slice(0, 1);
+  const conversationRows = await sql<{ id: string; sender: string | null; side: string; sent_at: string | Date | null; body: string | null; client_name: string | null; thread_client: string | null }>(
+    `select m.id, m.sender, m.side, m.sent_at, m.body, m.client_name, t.client_name as thread_client
+     from whatsapp_messages m
+     left join whatsapp_threads t on t.id = m.thread_id
+     order by m.sent_at desc nulls last`,
+  );
+  const conversation = conversationRows
+    .filter((message) => clientNameMatches(message.client_name, client.name) || clientNameMatches(message.thread_client, client.name))
+    .slice(0, 15);
   const tickets = await sql<{ id: string; title: string; detail: string | null; status: string }>(
     "select id, title, detail, status from app_tickets where client_slug = $1 order by created_at desc",
     [slug],
@@ -526,7 +557,7 @@ export async function getClientQuick(slug: string) {
       title: task.title,
       status: task.status,
       assignee: task.assignee && !task.assignee.includes("user://") ? task.assignee : null,
-      dueDate: task.due_date ? String(task.due_date).slice(0, 10) : null,
+      dueDate: isoDay(task.due_date),
     })),
     whatsapp: thread
       ? { lastMessage: thread.last_message ? decodeHtmlEntities(thread.last_message) : null, waiting }
@@ -563,4 +594,93 @@ export async function getClientQuick(slug: string) {
       meetings[0]?.title ? `Last call: ${meetings[0].title}.` : "No Fathom call matched to this client.",
     ],
   };
+}
+
+function isoDay(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
+  return null;
+}
+
+function clientNameMatches(stored: string | null | undefined, clientName: string): boolean {
+  const left = normalizeName(stored ?? "");
+  const right = normalizeName(clientName);
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const shorter = left.length <= right.length ? left : right;
+  const longer = left.length <= right.length ? right : left;
+  return shorter.length >= 6 && (longer === shorter || longer.startsWith(`${shorter} `) || longer.endsWith(` ${shorter}`) || longer.includes(` ${shorter} `));
+}
+
+function combinedPaid(notion: number | null, stripe: number): number | null {
+  if ((notion == null || notion === 0) && stripe > 0) return stripe;
+  if (notion != null && notion > 0 && stripe > 0) return Math.max(notion, stripe);
+  if (notion != null) return notion;
+  return stripe > 0 ? stripe : null;
+}
+
+function paidNote(notion: number | null, stripe: number): string {
+  if (stripe > 0 && (notion == null || notion === 0)) {
+    return "Paid is the matched Stripe total. Notion cash collected is 0 or not recorded.";
+  }
+  if (stripe > 0 && notion != null && notion > 0 && Math.abs(stripe - notion) < 0.01) {
+    return "Notion cash collected and matched Stripe payments are the same amount, so they are shown once.";
+  }
+  if (stripe > 0 && notion != null && notion > 0) {
+    return "Paid uses the larger of Notion cash collected and matched Stripe payments, so the same money is not counted twice.";
+  }
+  if (notion != null) return "Paid is the Notion cash collected. No matched Stripe payment is stored for this client.";
+  return "Paid is not recorded.";
+}
+
+function stripeTotalsFrom(
+  rows: { client_slug: string | null; amount: string | number | null; currency: string | null }[],
+): Map<string, number> {
+  const bySlug = new Map<string, { cad: number; other: number; currencies: Set<string> }>();
+  for (const row of rows) {
+    if (!row.client_slug) continue;
+    const current = bySlug.get(row.client_slug) ?? { cad: 0, other: 0, currencies: new Set<string>() };
+    const currency = (row.currency ?? "CAD").toUpperCase();
+    const amount = Number(row.amount ?? 0);
+    current.currencies.add(currency);
+    if (currency === "CAD") current.cad += amount;
+    else current.other += amount;
+    bySlug.set(row.client_slug, current);
+  }
+  return new Map(
+    [...bySlug].map(([slug, total]) => [slug, total.cad > 0 || total.currencies.has("CAD") ? total.cad : total.other]),
+  );
+}
+
+function paymentsBySlug(
+  rows: { id: string; client_slug: string | null; amount: string | number | null; currency: string | null; paid_at: string | Date | null }[],
+): Map<string, { id: string; amount: number; currency: string; paidAt: string | null }[]> {
+  const map = new Map<string, { id: string; amount: number; currency: string; paidAt: string | null }[]>();
+  for (const row of rows) {
+    if (!row.client_slug) continue;
+    const list = map.get(row.client_slug) ?? [];
+    list.push({
+      id: row.id,
+      amount: Number(row.amount ?? 0),
+      currency: (row.currency ?? "CAD").toUpperCase(),
+      paidAt: isoDay(row.paid_at) ?? (row.paid_at ? new Date(row.paid_at).toISOString().slice(0, 10) : null),
+    });
+    map.set(row.client_slug, list);
+  }
+  return map;
+}
+
+async function ensureWhatsAppMessages(): Promise<void> {
+  await sql(`create table if not exists whatsapp_messages (
+    id text primary key,
+    thread_id text not null,
+    client_name text,
+    sender text,
+    side text not null,
+    sent_at timestamptz,
+    body text
+  )`);
+  await sql("create index if not exists whatsapp_messages_thread_idx on whatsapp_messages (thread_id, sent_at desc)");
 }
